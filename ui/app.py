@@ -94,64 +94,37 @@ def summary(run_id: str | None = None):
         return JSONResponse({"error": str(exc)}, status_code=500)
 
 
-_AGENTS_DIR = Path(__file__).resolve().parent.parent / "agents"
-
-# (name, role, env var holding the agent's URL, its agent_card.json in this repo)
+# (name, role, env var holding the agent's URL)
 _FLEET = [
-    ("Orchestrator", "Coordinates the run across the fleet over A2A", None,
-     _AGENTS_DIR / "orchestrator" / "agent_card.json"),
-    ("Data Steward", "Validates & normalises the regional sheets", "DATA_STEWARD_URL",
-     _AGENTS_DIR / "remote_a2a" / "data_steward" / "agent_card.json"),
-    ("Forecaster", "Demand consensus + forecast value added", "FORECASTER_URL",
-     _AGENTS_DIR / "remote_a2a" / "forecaster" / "agent_card.json"),
-    ("Stock Planner", "Supply projection, capacity & expiry risk", "STOCK_PLANNER_URL",
-     _AGENTS_DIR / "remote_a2a" / "stock_planner" / "agent_card.json"),
-    ("Cost", "Goods + commute → landed cost, net margin", "COST_URL",
-     _AGENTS_DIR / "remote_a2a" / "cost" / "agent_card.json"),
+    ("Orchestrator", "Coordinates the run across the fleet", None),
+    ("Data Steward", "Validates & normalises the regional sheets", "DATA_STEWARD_URL"),
+    ("Forecaster", "Demand consensus + forecast value added", "FORECASTER_URL"),
+    ("Stock Planner", "Supply projection, capacity & expiry risk", "STOCK_PLANNER_URL"),
+    ("Cost", "Goods + commute → landed cost, net margin", "COST_URL"),
 ]
+# Health check: an agent is online when its A2A agent card answers. A remote agent
+# scaled to zero needs a few seconds to cold-start on Cloud Run, so allow for that
+# before calling it offline, and try once more on failure.
 _CARD_PATH = "/.well-known/agent-card.json"
-# A remote agent scaled to zero needs a few seconds to cold-start on Cloud Run,
-# so allow for that before calling it offline, and try once more on failure.
 _CARD_TIMEOUT = 15.0
-
-
-def _card_summary(card: dict) -> dict:
-    return {"description": card.get("description", ""),
-            "version": card.get("version", ""),
-            "skills": [{"name": s.get("name", s.get("id", "")), "description": s.get("description", "")}
-                       for s in card.get("skills", [])]}
-
-
-def _local_card(path: Path) -> dict:
-    try:
-        return _card_summary(json.loads(path.read_text(encoding="utf-8")))
-    except Exception:
-        return {"description": "", "version": "", "skills": []}
 
 
 @app.get("/agents")
 async def agents_status():
-    import time
     import httpx
 
-    async def check(cx: httpx.AsyncClient, name: str, role: str, env: str | None, card_file: Path) -> dict:
+    async def check(cx: httpx.AsyncClient, name: str, role: str, env: str | None) -> dict:
         url = os.environ.get(env, "").rstrip("/") if env else ""
-        row = {"name": name, "role": role, "url": url, "card_url": url + _CARD_PATH if url else "",
-               "transport": "A2A (remote service)" if url else "this service", **_local_card(card_file)}
+        row = {"name": name, "role": role}
         if not url:                      # orchestrator itself, or all-in-one mode
-            return {**row, "online": True, "latency_ms": None, "error": ""}
-        err = ""
+            return {**row, "online": True}
         for _ in range(2):
-            t0 = time.perf_counter()
             try:
-                r = await cx.get(row["card_url"])
-                if r.status_code == 200:
-                    return {**row, **_card_summary(r.json()), "online": True,
-                            "latency_ms": round((time.perf_counter() - t0) * 1000), "error": ""}
-                err = f"HTTP {r.status_code}"
-            except Exception as exc:     # timeout, DNS, connection refused …
-                err = type(exc).__name__
-        return {**row, "online": False, "latency_ms": None, "error": err}
+                if (await cx.get(url + _CARD_PATH)).status_code == 200:
+                    return {**row, "online": True}
+            except Exception:            # timeout, DNS, connection refused …
+                pass
+        return {**row, "online": False}
 
     async with httpx.AsyncClient(timeout=_CARD_TIMEOUT, follow_redirects=True) as cx:
         out = await asyncio.gather(*(check(cx, *a) for a in _FLEET))   # all in parallel

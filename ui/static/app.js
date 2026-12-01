@@ -36,16 +36,9 @@ async function loadAgents() {
   } catch (e) { $('agdot').className = 'dot bad'; $('agtxt').textContent = 'Agents unreachable'; return []; }
 }
 function agentRow(x) {
-  const state = x.online ? 'Online' : 'Offline' + (x.error ? ' · ' + esc(x.error) : '');
-  const meta = [esc(x.transport || '')];
-  if (x.latency_ms != null) meta.push(x.latency_ms + ' ms');
-  if (x.version) meta.push('v' + esc(x.version));
-  if (x.card_url) meta.push('<a href="' + esc(x.card_url) + '" target="_blank" rel="noopener">Agent card ↗</a>');
-  const skills = (x.skills || []).map(s => '<span title="' + esc(s.description) + '">' + esc(s.name) + '</span>').join('');
   return '<div class="arow"><span class="d ' + (x.online ? 'on' : 'off') + '"></span><span class="t"><b>' + esc(x.name) + '</b>'
-    + '<small>' + esc(x.role) + '</small>' + (x.description ? '<p>' + esc(x.description) + '</p>' : '')
-    + (skills ? '<div class="skills">' + skills + '</div>' : '') + '<div class="meta">' + meta.join('<span>·</span>') + '</div></span>'
-    + '<span class="s' + (x.online ? '' : ' off') + '">' + state + '</span></div>';
+    + '<small>' + esc(x.role) + '</small></span>'
+    + '<span class="s' + (x.online ? '' : ' off') + '">' + (x.online ? 'Online' : 'Offline') + '</span></div>';
 }
 let agentsBusy = false;
 async function refreshAgents() {
@@ -53,7 +46,7 @@ async function refreshAgents() {
   if (!$('alist').querySelector('.arow')) $('alist').innerHTML = '<div class="ahint">Checking agents… an idle agent can take a few seconds to wake up.</div>';
   const a = await loadAgents();
   const on = a.filter(x => x.online).length;
-  $('asub').textContent = a.length ? on + ' of ' + a.length + ' agents online · A2A · MCP over Streamable HTTP' : 'ADK agents · A2A · MCP over Streamable HTTP';
+  $('asub').textContent = a.length ? on + ' of ' + a.length + ' agents online' : 'Agent status unavailable';
   $('alist').innerHTML = a.length ? a.map(agentRow).join('') : '<div class="ahint">Could not load agent status. Try Refresh.</div>';
   agentsBusy = false; $('arefresh').disabled = false; $('arefresh').textContent = 'Refresh';
 }
