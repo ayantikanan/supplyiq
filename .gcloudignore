@@ -1,0 +1,10 @@
+# Keep the Cloud Build upload small: only code + requirements are needed.
+.runs/
+**/__pycache__/
+*.pyc
+.venv*/
+.git/
+data/
+scripts/
+*.xlsx
+*.log

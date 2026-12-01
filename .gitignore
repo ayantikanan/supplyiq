@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+.venv*/
+venv/
+
+# Local runs and generated workbooks
+.runs/
+output/
+*.log
+
+# Local secrets / credentials
+.env
+.env.*
+*.json.key
+credentials*.json

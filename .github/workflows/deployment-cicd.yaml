@@ -1,0 +1,100 @@
+name: SOP ADK Fleet — Cloud Run
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "deploy/**"
+      - ".dockerignore"
+      - "requirements.txt"
+      - "agents/**"
+      - "engine/**"
+      - "mcp_server/**"
+      - "shared/**"
+      - "ui/**"
+      - "serve.py"
+      - ".github/workflows/deployment-cicd.yaml"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: adk-sop-cloudrun
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: qi-ai-sbx
+  REGION: us-central1
+  AR_REPOSITORY: qi-ai-cloudrun
+  IMAGE_NAME: adk-sop
+  SERVICE_NAME: adk-sop
+  RUNTIME_SERVICE_ACCOUNT: sop-forecast-run@qi-ai-sbx.iam.gserviceaccount.com
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: sa-cicd-deployer@qi-platform-iac-prd.iam.gserviceaccount.com
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker authentication
+        run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+      - name: Build and push image
+        shell: bash
+        run: |
+          image="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPOSITORY}/${IMAGE_NAME}"
+          docker build -f deploy/Dockerfile --tag "${image}:${GITHUB_SHA}" --tag "${image}:latest" .
+          docker push --all-tags "${image}"
+
+      - name: Deploy to Cloud Run
+        shell: bash
+        env:
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+        run: |
+          image="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPOSITORY}/${IMAGE_NAME}:${GITHUB_SHA}"
+          # Gemini on Vertex AI via the runtime service account (no API key).
+          env_vars="GOOGLE_GENAI_USE_VERTEXAI=TRUE|GOOGLE_CLOUD_PROJECT=${PROJECT_ID}|GOOGLE_CLOUD_LOCATION=${REGION}|GEMINI_PROJECT=${PROJECT_ID}|GEMINI_LOCATION=${REGION}|ADK_MODEL=${GEMINI_MODEL}|A2A_HOST=127.0.0.1|RUN_STORE=/tmp/sop_runs"
+          # --no-invoker-iam-check makes the UI public without an allUsers IAM
+          # binding (the org's domain-restricted sharing policy rejects allUsers).
+          gcloud run deploy "${SERVICE_NAME}" \
+            --project="${PROJECT_ID}" \
+            --region="${REGION}" \
+            --platform=managed \
+            --image="${image}" \
+            --service-account="${RUNTIME_SERVICE_ACCOUNT}" \
+            --port=8080 \
+            --memory=2Gi \
+            --cpu=2 \
+            --min=0 \
+            --max=2 \
+            --timeout=300 \
+            --concurrency=8 \
+            --cpu-boost \
+            --execution-environment=gen2 \
+            --ingress=all \
+            --no-invoker-iam-check \
+            --set-env-vars="^|^${env_vars}" \
+            --quiet
+
+      - name: Show service URL
+        shell: bash
+        run: |
+          url="$(gcloud run services describe "${SERVICE_NAME}" --project="${PROJECT_ID}" --region="${REGION}" --format='value(status.url)')"
+          {
+            echo "### Deployed \`${SERVICE_NAME}\` (${GITHUB_SHA::7})"
+            echo "ADK + A2A UI (public): ${url}"
+          } >> "$GITHUB_STEP_SUMMARY"

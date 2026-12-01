@@ -1,0 +1,40 @@
+{
+  "name": "cost",
+  "description": "Cost agent (ADK + Gemini 2.5 Flash). Prices the consensus plan in US dollars: drug cost + freight per supply lane = landed cost, then revenue, gross and net margin per product. Calls the MCP tool cost_plan.",
+  "url": "<set at runtime: PUBLIC_URL on Cloud Run, http://localhost:PORT locally>",
+  "version": "1.0.0",
+  "protocolVersion": "0.3.0",
+  "preferredTransport": "JSONRPC",
+  "provider": {
+    "organization": "Quantum Integrators",
+    "url": "https://www.quantumintegrators.com"
+  },
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false
+  },
+  "defaultInputModes": [
+    "text/plain"
+  ],
+  "defaultOutputModes": [
+    "text/plain"
+  ],
+  "skills": [
+    {
+      "id": "cost_plan",
+      "name": "Landed cost & margin (USD)",
+      "description": "Apply drug cost per unit and lane-specific freight cost per unit to the plan, compute landed cost, revenue, gross margin and net margin by product and region, all in US dollars.",
+      "tags": [
+        "cost",
+        "freight",
+        "landed-cost",
+        "margin",
+        "usd",
+        "mcp"
+      ],
+      "examples": [
+        "run_id=20261201-1200-ab12"
+      ]
+    }
+  ]
+}

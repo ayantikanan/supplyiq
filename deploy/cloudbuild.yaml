@@ -1,0 +1,10 @@
+# Build the single image with Cloud Build (Dockerfile lives in deploy/).
+#   gcloud builds submit --config deploy/cloudbuild.yaml --substitutions _IMAGE=<image> .
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "deploy/Dockerfile", "-t", "${_IMAGE}", "."]
+images: ["${_IMAGE}"]
+substitutions:
+  _IMAGE: us-central1-docker.pkg.dev/qi-ai-sbx/qi-ai-cloudrun/adk-sop:latest
+options:
+  logging: CLOUD_LOGGING_ONLY

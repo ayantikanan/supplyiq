@@ -1,0 +1,39 @@
+{
+  "name": "data_steward",
+  "description": "Data Steward agent (ADK + Gemini 2.5 Flash). Reads every regional forecast workbook, maps differing column names to the standard schema, validates and normalises the rows, and flags data-quality issues. Calls the MCP tool intake_sheets.",
+  "url": "<set at runtime: PUBLIC_URL on Cloud Run, http://localhost:PORT locally>",
+  "version": "1.0.0",
+  "protocolVersion": "0.3.0",
+  "preferredTransport": "JSONRPC",
+  "provider": {
+    "organization": "Quantum Integrators",
+    "url": "https://www.quantumintegrators.com"
+  },
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false
+  },
+  "defaultInputModes": [
+    "text/plain"
+  ],
+  "defaultOutputModes": [
+    "text/plain"
+  ],
+  "skills": [
+    {
+      "id": "intake_sheets",
+      "name": "Intake & validate regional sheets",
+      "description": "Load all uploaded regional .xlsx files for a run, harmonise headers (Region, SKU, Product, Month, demand, supply, supply source/lane, drug and freight cost, 5-year usage), validate values and record data-quality issues.",
+      "tags": [
+        "intake",
+        "data-quality",
+        "schema-mapping",
+        "excel",
+        "mcp"
+      ],
+      "examples": [
+        "run_id=20261201-1200-ab12"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+"""MCP tool for the Forecaster agent: forecast_consensus.
+
+Served by the shared MCP server (mcp_server/server.py) over Streamable HTTP.
+Reads intake.json, builds the consensus plan + forecast value added, writes
+forecast.json."""
+from __future__ import annotations
+
+from engine import forecast
+from shared import run_store as S
+
+
+def forecast_consensus(run_id: str) -> str:
+    """Build the SKU x month consensus plan vs. the statistical baseline and
+    the forecast-value-added analysis."""
+    intake = S.read_json(run_id, "intake.json")
+    data = S.obj_to_df(intake.get("data"))
+    fc = forecast.run(data)
+    S.write_json(run_id, "forecast.json", {
+        "consensus": S.df_to_obj(fc.consensus),
+        "regional_detail": S.df_to_obj(fc.regional_detail),
+        "fva": S.df_to_obj(fc.fva),
+        "explanations": S.df_to_obj(fc.explanations),
+        "notes": fc.notes,
+    })
+    skus = fc.consensus["SKU"].nunique() if not fc.consensus.empty else 0
+    units = int(fc.consensus["Consensus_Units"].sum()) if not fc.consensus.empty else 0
+    return f"Forecast done: {skus} SKUs, {units:,} consensus units."

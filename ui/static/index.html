@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SupplyIQ — S&amp;OP Consolidation</title>
+<link rel="icon" type="image/svg+xml" href="static/favicon.svg?v=1">
+<link rel="apple-touch-icon" href="static/favicon.svg?v=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="static/styles.css?v=8">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7l10-5Z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-network" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/><path d="M12 8v4M5 16v-2h14v2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></symbol>
+  <symbol id="i-sheet" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M10 9H8"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m6 3 14 9-14 9V3z"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4 20-7z"/><path d="M22 2 11 13"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></symbol>
+</svg>
+
+<aside class="side">
+  <div class="brand"><img class="mk" src="static/favicon.svg?v=1" alt="SupplyIQ"><span><b>SupplyIQ</b><small>Supply chain intelligence</small></span></div>
+  <div class="navlabel">Workspace</div>
+  <nav class="nav">
+    <a href="#" class="active" id="navcons"><svg><use href="#i-layers"/></svg>Consolidation</a>
+    <a href="#" id="navassist"><svg><use href="#i-chat"/></svg>Planning assistant</a>
+    <a href="#" id="agentslink"><svg><use href="#i-network"/></svg>Agents</a>
+  </nav>
+  <div class="navlabel">Actions</div>
+  <nav class="nav">
+    <a href="#" id="newchat"><svg><use href="#i-plus"/></svg>New consolidation</a>
+  </nav>
+  <div class="grow"></div>
+  <div class="env"><svg><use href="#i-db"/></svg><span>qi-ai-sbx<small>Cloud Run · us-central1</small></span></div>
+  <div class="user"><span class="av">PL</span><span><b>Planner</b><small>S&amp;OP team</small></span></div>
+</aside>
+
+<div class="app">
+  <header class="top">
+    <div>
+      <div class="crumb">Workspace <span>/</span> Monthly S&amp;OP cycle</div>
+      <h1>Consolidated demand &amp; supply plan</h1>
+    </div>
+    <div class="topacts">
+      <a href="#" class="agentind" id="online" title="Agent fleet status"><span class="dot" id="agdot"></span><span id="agtxt">Checking agents…</span></a>
+      <span class="runpill idle" id="runpill"><span class="rdot"></span><span id="runtxt">No run yet</span></span>
+      <button class="btn" id="dl" type="button" disabled title="Run a consolidation first"><svg><use href="#i-download"/></svg>Download workbook</button>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="col">
+      <!-- Plan inputs -->
+      <div class="card" id="inputs">
+        <div class="chd">
+          <div><h2>Plan inputs</h2><p>Regional forecast workbooks (.xlsx) and an optional product master.</p></div>
+          <span class="stepnum">Step 1</span>
+        </div>
+        <label class="drop" id="drop" for="rg">
+          <svg><use href="#i-upload"/></svg>
+          <b>Drop regional sheets here or <u>browse</u></b>
+          <small>One workbook per region · .xlsx · column names may vary</small>
+        </label>
+        <input id="rg" type="file" accept=".xlsx" multiple hidden>
+        <div class="files" id="files"></div>
+        <div class="pmrow">
+          <div class="pmlabel"><svg><use href="#i-sheet"/></svg><span><b>Product master</b><small id="pmname">Optional — stock, capacity, lead times, expiry</small></span></div>
+          <div class="pmacts"><button class="btn ghost sm" id="pmclear" type="button" hidden><svg><use href="#i-x"/></svg>Remove</button>
+               <label class="btn sm" for="pm" id="pmbtn">Attach</label></div>
+          <input id="pm" type="file" accept=".xlsx" hidden>
+        </div>
+        <div class="cfoot">
+          <span class="status" id="st">Attach the regional forecast sheets to begin.</span>
+          <button class="btn primary" id="consolidate" type="button"><svg><use href="#i-play"/></svg>Run consolidation</button>
+        </div>
+        <div class="pipeline" id="pipeline" hidden></div>
+      </div>
+
+      <!-- Planning assistant -->
+      <div class="card assistant" id="assistant">
+        <div class="chd">
+          <div><h2>Planning assistant</h2><p>Ask about the consolidated plan. Figures come from your data, not the model.</p></div>
+          <div class="chdacts">
+            <div class="sugwrap">
+              <button class="btn ghost sm" id="sugbtn" type="button">Suggestions<svg><use href="#i-chev"/></svg></button>
+              <div class="sugmenu" id="sugmenu" hidden>
+                <div class="sg">Cost &amp; freight</div>
+                <a>Freight cost per unit for each drug — as a table</a>
+                <a>Landed cost and net margin by drug — as a table</a>
+                <div class="sg">Demand &amp; supply</div>
+                <a>Which products have a supply shortfall in the forecast, and when?</a>
+                <a>Where is each product supplied from, and on which lanes?</a>
+                <div class="sg">Inventory</div>
+                <a>Which products are at risk of running out, and when?</a>
+                <a>When should I reorder, given the lead times?</a>
+                <a>What is expiring, and what is the write-off risk?</a>
+                <div class="sg">Usage history</div>
+                <a>Maximum, minimum and average monthly usage over 5 years — as a table</a>
+              </div>
+            </div>
+            <button class="btn ghost sm icon" id="clearchat" type="button" title="Clear conversation"><svg><use href="#i-trash"/></svg></button>
+          </div>
+        </div>
+        <div class="chat" id="chat">
+          <div class="chatempty" id="chatempty">
+            <span class="eico"><svg><use href="#i-spark"/></svg></span>
+            <b>Ask the planning assistant</b>
+            <span>Demand vs supply, freight and drug costs, stock-outs, reorder timing, expiry, usage history and margins — available once a plan is consolidated.</span>
+          </div>
+        </div>
+        <div class="composer">
+          <textarea id="q" rows="1" placeholder="Ask a question about the consolidated plan…"></textarea>
+          <button class="send" id="send" type="button" title="Send"><svg><use href="#i-send"/></svg></button>
+        </div>
+        <div class="disclaimer">AI-generated answers from your consolidated data · verify figures before acting on them.</div>
+      </div>
+    </section>
+
+    <!-- Plan summary -->
+    <aside class="col">
+      <div class="card summary">
+        <div class="chd">
+          <div><h2>Plan summary</h2><p id="summeta">No consolidation yet</p></div>
+          <a href="#" id="dl2" class="link" style="display:none"><svg><use href="#i-download"/></svg>Workbook</a>
+        </div>
+        <div id="sumbody"><div class="sumempty">Run a consolidation to see demand, cost &amp; margin, supply risk and usage history here.</div></div>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<div class="modal" id="amodal" style="display:none"><div class="mbox">
+  <div class="mhd"><div><b>Agent fleet</b><small id="asub">ADK agents · A2A · MCP over Streamable HTTP</small></div><button class="arefresh" id="arefresh" type="button">Refresh</button><span class="x" id="aclose" title="Close"><svg><use href="#i-x"/></svg></span></div>
+  <div class="mbody" id="alist">Loading…</div>
+</div></div>
+
+<script src="static/app.js?v=8"></script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+{
+  "name": "stock_planner",
+  "description": "Stock Planner agent (ADK + Gemini 2.5 Flash). Projects inventory against the consensus plan, checks capacity, safety stock, lead times and batch expiry, and grades supply risk per product. Calls the MCP tool supply_risk.",
+  "url": "<set at runtime: PUBLIC_URL on Cloud Run, http://localhost:PORT locally>",
+  "version": "1.0.0",
+  "protocolVersion": "0.3.0",
+  "preferredTransport": "JSONRPC",
+  "provider": {
+    "organization": "Quantum Integrators",
+    "url": "https://www.quantumintegrators.com"
+  },
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false
+  },
+  "defaultInputModes": [
+    "text/plain"
+  ],
+  "defaultOutputModes": [
+    "text/plain"
+  ],
+  "skills": [
+    {
+      "id": "supply_risk",
+      "name": "Supply projection & risk",
+      "description": "Project monthly closing stock and months of cover per product, detect stock-outs and capacity breaches, flag expiring batches, and grade each product High / Medium / Low risk.",
+      "tags": [
+        "supply-planning",
+        "inventory",
+        "stock-out",
+        "expiry",
+        "risk",
+        "mcp"
+      ],
+      "examples": [
+        "run_id=20261201-1200-ab12"
+      ]
+    }
+  ]
+}

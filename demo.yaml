@@ -1,0 +1,91 @@
+# demo.yaml — step-by-step runbook for SupplyIQ (ADK agents · A2A · MCP · Gemini).
+# Follow the steps in order. Each step lists what to run and what to expect.
+
+name: SupplyIQ — S&OP consolidation with ADK agents over A2A and MCP
+project: qi-ai-sbx
+region: us-central1
+ui_service: adk-orchestrator
+
+architecture:
+  llm: Gemini 2.5 Flash on Vertex AI (no API key — runtime service account)
+  orchestrator: agents/orchestrator/       # ADK SequentialAgent, drives the fleet over A2A
+  analyst: agents/analyst/                 # chatbot LlmAgent (agent.py) + tools.py
+  remote_a2a_agents:                       # each folder: agent.py, main.py (A2A), agent_card.json, tool.py (MCP tool)
+    - agents/remote_a2a/data_steward       # intake: validate + normalise the sheets
+    - agents/remote_a2a/forecaster         # consensus + FVA
+    - agents/remote_a2a/stock_planner      # supply projection + risk
+    - agents/remote_a2a/cost               # drug cost + freight -> landed cost, margin
+  mcp_tools: mcp_server/server.py          # FastMCP over Streamable HTTP (/mcp); serves the agents' tool.py files
+  engine: engine/                          # deterministic maths (no LLM arithmetic)
+  io: Excel in (regional sheets + optional product master) -> Excel out (one workbook)
+
+steps:
+
+  - step: 1
+    name: Prerequisites
+    run: |
+      gcloud --version
+      gcloud auth list
+      gcloud config set project qi-ai-sbx
+    expect: project set to qi-ai-sbx
+
+  - step: 2
+    name: Deploy the six services to Cloud Run
+    dir: sop_forecast_adk
+    run: |
+      bash deploy/deploy_multi.sh
+    expect: >
+      One image is built with Cloud Build (deploy/Dockerfile), then six services are
+      deployed: adk-mcp-tools, adk-data-steward, adk-forecaster, adk-stock-planner,
+      adk-cost, adk-orchestrator. The script prints the UI URL.
+
+  - step: 3
+    name: Open the UI
+    run: open the adk-orchestrator URL (Ctrl+F5 to refresh)
+    expect: SupplyIQ page — Plan inputs, Planning assistant, Plan summary panel.
+
+  - step: 4
+    name: Run the consolidation
+    ui:
+      - Regional sheets: data/input/region_*.xlsx (or your own sheets)
+      - Product master (optional): data/reference/product_master_with_commute.xlsx
+      - Click Run consolidation
+    expect: >
+      A live progress card: Data Steward -> Forecaster -> Stock Planner -> Cost ->
+      Workbook, each ticking off over A2A. The plan summary fills in on the right.
+
+  - step: 5
+    name: Download and review the workbook
+    ui: [Click "Download workbook"]
+    points:
+      - Executive Summary and Executive Narrative (written by Gemini).
+      - Consolidated Data — every region and field in one table (+ gap, freight, landed cost).
+      - Demand vs Supply, Supply Lanes, Usage History (5Y), Cost Estimate (US dollars).
+      - Data Quality — validation issues and the agent run log.
+
+  - step: 6
+    name: Ask the Analyst
+    ui:
+      - "Demand vs supply for <drug> in <region> in <YYYY-MM> — where is it shipped from and what is the freight?"
+      - "Freight cost per unit for each drug — as a table"
+      - "Which drugs are at risk of running out, and when should I reorder?"
+    expect: A live status line shows each tool call, then the answer (tables where useful).
+
+verify:
+  description: Confirm agents, A2A cards and MCP are live.
+  run: |
+    curl -s https://adk-data-steward-hmgzme2hma-uc.a.run.app/.well-known/agent-card.json
+    open the UI -> "All agents online"
+    gcloud logging read 'resource.labels.service_name="adk-mcp-tools" AND textPayload:"CallToolRequest"' --limit 5
+
+local_run:
+  description: Optional — run everything locally in one process.
+  requires: gcloud auth application-default login   # ADC for local Gemini calls
+  run: |
+    pip install -r requirements.txt
+    python serve.py      # agents on :8101-8104 (A2A), MCP over stdio, UI on :8080
+
+notes:
+  - The numeric work (consolidation, forecast, supply, cost) is deterministic; Gemini
+    decides which tool to call, answers questions and writes the narrative.
+  - Endpoints are public for the demo; add Cloud Run IAM + UI sign-in for production.

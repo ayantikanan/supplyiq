@@ -1,0 +1,52 @@
+{
+  "name": "sop_orchestrator",
+  "description": "S&OP Orchestrator (ADK SequentialAgent). Serves the SupplyIQ UI, and drives the four remote agents over A2A in order: data_steward -> forecaster -> stock_planner -> cost, then assembles the consolidated Excel workbook. Hosts the planning-assistant (analyst) agent.",
+  "url": "<set at runtime: PUBLIC_URL on Cloud Run, http://localhost:PORT locally>",
+  "version": "1.0.0",
+  "protocolVersion": "0.3.0",
+  "preferredTransport": "JSONRPC",
+  "provider": {
+    "organization": "Quantum Integrators",
+    "url": "https://www.quantumintegrators.com"
+  },
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false
+  },
+  "defaultInputModes": [
+    "text/plain"
+  ],
+  "defaultOutputModes": [
+    "text/plain"
+  ],
+  "skills": [
+    {
+      "id": "consolidate",
+      "name": "Consolidate S&OP plan",
+      "description": "Take regional forecast workbooks (+ optional product master), run the A2A agent pipeline, and return one consolidated workbook with demand vs supply, supply lanes, cost and risk.",
+      "tags": [
+        "orchestration",
+        "a2a",
+        "s&op",
+        "consolidation"
+      ],
+      "examples": [
+        "Upload region_*.xlsx and click Run consolidation"
+      ]
+    },
+    {
+      "id": "planning_assistant",
+      "name": "Planning assistant (analyst)",
+      "description": "Answer business questions about the consolidated plan: shortfalls, stock-outs, reorder timing, expiry, freight and drug cost, margins and 5-year usage.",
+      "tags": [
+        "analyst",
+        "q&a",
+        "supply-chain"
+      ],
+      "examples": [
+        "Which products may run out in the next 6 months?",
+        "Freight cost per unit for each drug"
+      ]
+    }
+  ]
+}

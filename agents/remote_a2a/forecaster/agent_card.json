@@ -1,0 +1,39 @@
+{
+  "name": "forecaster",
+  "description": "Forecaster agent (ADK + Gemini 2.5 Flash). Builds the consensus demand plan from statistical baseline and team forecasts, and measures forecast value added against actuals. Calls the MCP tool forecast_consensus.",
+  "url": "<set at runtime: PUBLIC_URL on Cloud Run, http://localhost:PORT locally>",
+  "version": "1.0.0",
+  "protocolVersion": "0.3.0",
+  "preferredTransport": "JSONRPC",
+  "provider": {
+    "organization": "Quantum Integrators",
+    "url": "https://www.quantumintegrators.com"
+  },
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false
+  },
+  "defaultInputModes": [
+    "text/plain"
+  ],
+  "defaultOutputModes": [
+    "text/plain"
+  ],
+  "skills": [
+    {
+      "id": "forecast_consensus",
+      "name": "Consensus demand plan",
+      "description": "Combine statistical baseline and regional team forecasts into a consensus plan by product, region and month; compute forecast accuracy and forecast value added (FVA).",
+      "tags": [
+        "demand-planning",
+        "forecast",
+        "consensus",
+        "fva",
+        "mcp"
+      ],
+      "examples": [
+        "run_id=20261201-1200-ab12"
+      ]
+    }
+  ]
+}
