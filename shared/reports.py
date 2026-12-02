@@ -98,6 +98,23 @@ def query_demand_supply(run_id: str, product: str = "", region: str = "",
     return totals + "\n\n" + _md(view.sort_values(["Month", "Region"]))
 
 
+def writeoff(run_id: str, co: dict | None = None, sp: dict | None = None,
+             master: pd.DataFrame | None = None) -> tuple[pd.DataFrame, str]:
+    """Expiry write-off cost for a run. It needs both the Stock Planner's risk
+    (units at risk) and the cost data (unit COGS); those two agents run in
+    parallel, so it is priced here, after both have finished."""
+    co = S.read_json(run_id, "cost.json") if co is None else co
+    stored = S.obj_to_df(co.get("waste"))
+    if not stored.empty:
+        return stored, ""
+    sp = S.read_json(run_id, "supply.json") if sp is None else sp
+    if master is None:
+        intake = S.read_json(run_id, "intake.json")
+        master = merge_cost_reference(S.load_master(run_id),
+                                      S.obj_to_df(intake.get("cost_reference")))
+    return cost_agent.writeoff_cost(S.obj_to_df(sp.get("risk")), master)
+
+
 def build_summary(run_id: str) -> dict:
     """Key figures from a consolidated run, for the UI summary panel."""
     co = S.read_json(run_id, "cost.json")
@@ -257,7 +274,7 @@ def build_analyst_context(run_id: str) -> str:
             bm = mget(sku, "Batch_Expiry_Month"); eu = mget(sku, "Expiring_Units")
             if bm not in ("n/a", None):
                 exp_lines.append(f"  {sku}: batch expires {bm}, expiring_units={eu}")
-    waste = S.obj_to_df(co.get("waste"))
+    waste, _ = writeoff(run_id, co=co, sp=sp, master=master)
     if not waste.empty:
         for _, r in waste.iterrows():
             exp_lines.append(f"  {r.get('SKU')} {r.get('Product')}: write-off risk "
@@ -333,16 +350,20 @@ def assemble_workbook(run_id: str, enable_gemini: bool = True,
         line_items=S.obj_to_df(co.get("line_items")),
         by_sku=S.obj_to_df(co.get("by_sku")),
         totals=S.obj_to_df(co.get("totals")),
-        waste=S.obj_to_df(co.get("waste")),
-        notes=co.get("notes", []),
+        notes=list(co.get("notes", [])),
     )
-    log = ["[ADK Orchestrator] Ran intake -> forecast -> supply -> cost over A2A."]
+    master = merge_cost_reference(S.load_master(run_id), ir.cost_reference)
+    cr.waste, waste_note = writeoff(run_id, co=co, sp=sp, master=master)
+    if waste_note:
+        cr.notes.append(waste_note)
+    log = ["[ADK Orchestrator] Ran intake -> forecast -> (supply || cost) over A2A; "
+           "Stock Planner and Cost ran in parallel."]
     for tag, notes in (("Data Steward", ir.notes), ("Forecaster", fr.notes),
                        ("Stock Planner", sr.notes), ("Cost", cr.notes)):
         log += [f"[{tag}] {n}" for n in notes]
 
     result = PipelineResult(intake=ir, forecast=fr, supply=sr, cost=cr,
-                            product_master=merge_cost_reference(S.load_master(run_id), ir.cost_reference),
+                            product_master=master,
                             log=log)
     narrative = narrative_agent.run(result, enable_gemini=enable_gemini,
                                     project=project, location=location)

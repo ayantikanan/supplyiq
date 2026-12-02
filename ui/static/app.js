@@ -93,16 +93,16 @@ function renderFiles() {
   box.innerHTML = rgFiles.map((f, i) => '<div class="frow"><span class="fi">' + icon('sheet') + '</span><span class="fn"><b>' + esc(f.name)
     + '</b><small>' + size(f.size) + ' · ready</small></span><button class="rm" data-i="' + i + '" title="Remove">' + icon('x') + '</button></div>').join('')
     + '<div class="fsum">' + rgFiles.length + ' regional sheet' + (rgFiles.length > 1 ? 's' : '') + ' attached</div>';
-  box.querySelectorAll('.rm').forEach(b => b.addEventListener('click', () => { rgFiles.splice(+b.dataset.i, 1); renderFiles(); readyText(); }));
+  box.querySelectorAll('.rm').forEach(b => b.addEventListener('click', () => { rgFiles.splice(+b.dataset.i, 1); renderFiles(); readyText(); onFilesChanged(); }));
 }
 function readyText() {
-  status(rgFiles.length ? rgFiles.length + ' sheet(s)' + (pmFile ? ' + product master' : '') + ' ready — run the consolidation.'
+  status(rgFiles.length ? rgFiles.length + ' sheet(s)' + (pmFile ? ' + product master' : '') + ' ready: run the consolidation, or run the agents one at a time below.'
                         : 'Attach the regional forecast sheets to begin.');
 }
 async function addFiles(list) {
   const [ok, bad] = await snapAll(list);
   for (const f of ok) { const i = rgFiles.findIndex(x => x.name === f.name); if (i >= 0) rgFiles[i] = f; else rgFiles.push(f); }
-  renderFiles();
+  renderFiles(); if (ok.length) onFilesChanged();
   if (bad.length) status('Could not read ' + bad.join(', ') + '. Close it in Excel and attach it again.', true); else readyText();
 }
 $('rg').addEventListener('change', async e => { await addFiles(e.target.files); e.target.value = ''; });
@@ -118,10 +118,10 @@ function renderPm() {
 }
 $('pm').addEventListener('change', async e => {
   const [ok, bad] = await snapAll(e.target.files); e.target.value = '';
-  if (ok[0]) pmFile = ok[0]; renderPm();
+  if (ok[0]) { pmFile = ok[0]; onFilesChanged(); } renderPm();
   if (bad.length) status('Could not read ' + bad.join(', ') + '. Close it in Excel and attach it again.', true); else readyText();
 });
-$('pmclear').addEventListener('click', () => { pmFile = null; renderPm(); readyText(); });
+$('pmclear').addEventListener('click', () => { pmFile = null; renderPm(); readyText(); onFilesChanged(); });
 
 /* ---------- streaming helper ---------- */
 async function readStream(resp, onMsg) {
@@ -134,60 +134,152 @@ async function readStream(resp, onMsg) {
   if (buf.trim()) { try { onMsg(JSON.parse(buf)); } catch (e) {} }
 }
 
-/* ---------- consolidation pipeline ---------- */
-const STEPS = [['data_steward', 'Data Steward', 'Validate & normalise the regional sheets'],
-               ['forecaster', 'Forecaster', 'Consensus forecast & forecast value added'],
-               ['stock_planner', 'Stock Planner', 'Stock, capacity & supply risk'],
-               ['cost', 'Cost', 'Drug cost + freight → landed cost & margin'],
-               ['workbook', 'Workbook', 'Assemble workbook & executive narrative']];
-const pipe = {t0: {}, tick: null, start: 0};
-function startPipeline(n) {
-  const p = $('pipeline'); p.hidden = false; pipe.t0 = {}; pipe.start = Date.now();
-  p.innerHTML = '<div class="ptitle"><b>Consolidating ' + n + ' regional sheet(s)</b><span id="ptime">0s</span></div>'
-    + STEPS.map(([k, l, d]) => '<div class="pstep wait" data-k="' + k + '"><span class="pi"></span><span class="pl"><b>' + l
-      + '</b><small>' + d + '</small></span><span class="pt"></span></div>').join('');
-  clearInterval(pipe.tick);
+/* ---------- agents: run all (orchestrator) or any one on its own (direct A2A) ---------- */
+const STEPS = [['data_steward', 'Data Steward', 'Validate & normalise the regional sheets', ''],
+               ['forecaster', 'Forecaster', 'Consensus forecast & forecast value added', ''],
+               ['stock_planner', 'Stock Planner', 'Stock, capacity & supply risk', 'parallel'],
+               ['cost', 'Cost', 'Drug cost + freight → landed cost & margin', 'parallel'],
+               ['workbook', 'Workbook', 'Assemble workbook & executive narrative', '']];
+const AGENT_KEYS = STEPS.filter(s => s[0] !== 'workbook').map(s => s[0]);
+const NAME = Object.fromEntries(STEPS.map(s => [s[0], s[1]]));
+const DESC = Object.fromEntries(STEPS.map(s => [s[0], s[2]]));
+const NEEDS = {data_steward: [], forecaster: ['data_steward'], stock_planner: ['forecaster'], cost: ['data_steward', 'forecaster']};
+const pipe = {t0: {}, tick: null, start: 0, text: {}, filesDirty: false};
+const names = ks => ks.map(k => NAME[k] || k).join(' and ');
+const hhmm = t => new Date(t * 1000).toLocaleTimeString('en-US', {hour: '2-digit', minute: '2-digit'});
+
+function renderPipeline() {
+  const p = $('pipeline'); p.hidden = false;
+  p.innerHTML = '<div class="ptitle"><b id="ptitle">Agents</b><span class="phint">Run all with <i>Run consolidation</i>, or run any agent on its own</span><span id="ptime"></span></div>'
+    + STEPS.map(([k, l, d, tag]) => '<div class="pstep wait" data-k="' + k + '"><span class="pi"></span><span class="pl"><b>' + l
+      + (tag ? ' <em class="ptag" title="In a full run, Stock Planner and Cost run at the same time">parallel</em>' : '')
+      + '</b><small>' + d + '</small></span><span class="pt"></span>'
+      + (k !== 'workbook' ? '<button class="prun" type="button" data-agent="' + k + '" title="Run ' + l
+        + ' on its own, directly over A2A">' + icon('play') + 'Run</button>' : '') + '</div>').join('');
+}
+function startTimer(title) {
+  if ($('pipeline').hidden || !$('pipeline').innerHTML) renderPipeline();
+  $('ptitle').textContent = title; pipe.t0 = {}; pipe.start = Date.now();
+  $('pipeline').querySelectorAll('.pt').forEach(el => el.textContent = '');
+  clearInterval(pipe.tick); $('pipeline').classList.add('busy');
   pipe.tick = setInterval(() => {
     const t = $('ptime'); if (t) t.textContent = Math.round((Date.now() - pipe.start) / 1000) + 's';
-    p.querySelectorAll('.pstep.running').forEach(el => { const s = pipe.t0[el.dataset.k]; if (s) el.querySelector('.pt').textContent = Math.round((Date.now() - s) / 1000) + 's'; });
+    $('pipeline').querySelectorAll('.pstep.running').forEach(el => { const s = pipe.t0[el.dataset.k]; if (s) el.querySelector('.pt').textContent = Math.round((Date.now() - s) / 1000) + 's'; });
   }, 1000);
 }
+function stopTimer() { clearInterval(pipe.tick); $('pipeline').classList.remove('busy'); }
 function setStep(k, state, text) {
   const el = $('pipeline').querySelector('[data-k="' + k + '"]'); if (!el) return;
   if (state === 'running' && !pipe.t0[k]) pipe.t0[k] = Date.now();
   if (state === 'done' && pipe.t0[k]) el.querySelector('.pt').textContent = Math.round((Date.now() - pipe.t0[k]) / 1000) + 's';
+  if (state === 'done' && text && k !== 'workbook') pipe.text[k] = text;
   el.className = 'pstep ' + state; if (text) el.querySelector('small').textContent = text;
 }
-function endPipeline(ok, msg) {
-  clearInterval(pipe.tick);
-  if (!ok) $('pipeline').querySelectorAll('.pstep.running').forEach(el => { el.className = 'pstep error'; el.querySelector('small').textContent = msg || 'Failed'; });
+function rowState(k, cls, text, canRun, why) {
+  const el = $('pipeline').querySelector('[data-k="' + k + '"]'); if (!el) return;
+  el.className = 'pstep ' + cls; el.querySelector('small').textContent = text;
+  const b = el.querySelector('.prun');
+  if (b) { b.disabled = !canRun; b.title = canRun ? 'Run ' + NAME[k] + ' on its own, directly over A2A' : why; }
 }
-$('consolidate').addEventListener('click', async () => {
-  if (busy) return;
-  if (!rgFiles.length) { status('Attach the regional forecast sheets first.', true); return; }
-  busy = true; $('consolidate').disabled = true; setDownload(false);
-  setRun('running', 'Consolidating…'); status('Running the agent fleet over A2A…');
-  const fd = new FormData(); for (const f of rgFiles) fd.append('regions', f, f.name); if (pmFile) fd.append('product_master', pmFile, pmFile.name);
-  startPipeline(rgFiles.length); let ok = false, err = '';
+/* Paint each agent's state: done, out of date, ready, or blocked on an earlier agent.
+   st = /run_status for the current run, or null when the attached files are not uploaded yet. */
+function applyStatus(st) {
+  if (!rgFiles.length && !runId) { $('pipeline').hidden = true; return; }
+  if ($('pipeline').hidden || !$('pipeline').innerHTML) renderPipeline();
+  $('ptitle').textContent = 'Agents';
+  const a = (st && st.agents) || {};
+  for (const k of AGENT_KEYS) {
+    const s = a[k] || {done: false, stale: false, ready: k === 'data_steward' && rgFiles.length > 0,
+                       missing: NEEDS[k], changed: []};
+    const ready = s.ready || (k === 'data_steward' && rgFiles.length > 0);
+    if (s.done && s.stale) rowState(k, 'stale', 'Out of date: ' + names(s.changed) + ' ran again after it. Run it to update.', ready, '');
+    else if (s.done) rowState(k, 'done', (pipe.text[k] || 'Done') + ' · ' + hhmm(s.updated), ready, '');
+    else if (ready) rowState(k, 'wait ready', DESC[k] + ' · ready to run', true, '');
+    else rowState(k, 'wait', 'Needs ' + names(s.missing.length ? s.missing : NEEDS[k]) + ' first', false,
+                  'Run ' + names(s.missing.length ? s.missing : NEEDS[k]) + ' first');
+  }
+  const wb = st ? st.workbook : 'none';
+  if (wb === 'fresh') rowState('workbook', 'done', 'Workbook and summary are up to date', false, '');
+  else if (wb === 'stale') rowState('workbook', 'stale', 'Out of date: rebuilds when every agent above is up to date', false, '');
+  else rowState('workbook', 'wait', 'Builds automatically once all four agents have run', false, '');
+  setDownload(wb !== 'none');
+}
+async function refreshStatus() {
+  if (!runId || pipe.filesDirty) { applyStatus(null); return null; }
+  try { const st = await (await fetch('run_status?run_id=' + encodeURIComponent(runId))).json(); applyStatus(st); return st; }
+  catch (e) { return null; }
+}
+function onFilesChanged() { if (runId) pipe.filesDirty = true; pipe.text = {}; applyStatus(null); }
+
+/* Read one NDJSON stream from a run endpoint into the agent rows. */
+async function streamRun(url, init) {
+  let ok = false, err = '', workbook = false, hint = '';
   try {
-    const r = await fetch('consolidate_stream', {method: 'POST', body: fd});
-    if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 160));
+    const r = await fetch(url, init);
+    if (!r.ok) { let t = await r.text(); try { t = JSON.parse(t).error || t; } catch (e) {} throw new Error(String(t).slice(0, 200)); }
     await readStream(r, m => {
       if (m.type === 'start') runId = m.run_id;
       else if (m.type === 'step') setStep(m.key, m.state, m.text);
-      else if (m.type === 'done') { runId = m.run_id; ok = true; }
+      else if (m.type === 'done') { runId = m.run_id; ok = true; workbook = !!m.workbook; hint = m.text || ''; }
       else if (m.type === 'error') err = m.text;
     });
   } catch (e) { err = e.message; }
-  endPipeline(ok, err);
-  if (ok) {
-    const t = new Date().toLocaleTimeString('en-US', {hour: '2-digit', minute: '2-digit'});
-    setRun('done', 'Completed · ' + t); setDownload(true);
+  return {ok, err, workbook, hint};
+}
+function lockUi(on, pill) { busy = on; $('consolidate').disabled = on; if (pill) setRun('running', pill); }
+
+/* Full run: the orchestrator runs every agent by dependency (Stock Planner || Cost). */
+$('consolidate').addEventListener('click', async () => {
+  if (busy) return;
+  if (!rgFiles.length) { status('Attach the regional forecast sheets first.', true); return; }
+  const fd = new FormData(); for (const f of rgFiles) fd.append('regions', f, f.name); if (pmFile) fd.append('product_master', pmFile, pmFile.name);
+  lockUi(true, 'Consolidating…'); status('Orchestrator running all agents over A2A…'); setDownload(false);
+  pipe.text = {}; renderPipeline(); startTimer('Full run · ' + rgFiles.length + ' regional sheet(s)');
+  const r = await streamRun('consolidate_stream', {method: 'POST', body: fd});
+  stopTimer();
+  if (r.ok) pipe.filesDirty = false;
+  await refreshStatus();
+  lockUi(false);
+  if (r.ok) {
+    setRun('done', 'Completed · ' + new Date().toLocaleTimeString('en-US', {hour: '2-digit', minute: '2-digit'}));
     status('Consolidation complete. Review the summary, download the workbook, or ask the assistant.');
     sysMessage('Plan consolidated across ' + rgFiles.length + ' regional sheet(s). Ask about demand vs supply, freight and drug costs, stock-outs, reorders, expiry, usage history or margins.');
     loadSummary();
-  } else { setRun('error', 'Failed'); status('Consolidation failed: ' + (err || 'see the pipeline above') + '. Re-attach the sheets and try again.', true); }
-  busy = false; $('consolidate').disabled = false;
+  } else { setRun('error', 'Failed'); status('Consolidation failed: ' + (r.err || 'see the agents above') + '.', true); }
+});
+
+/* Single agent: upload the attached files if needed, then call that agent directly (no orchestrator). */
+async function ensureRun() {
+  if (runId && !pipe.filesDirty) return;
+  if (!rgFiles.length) throw new Error('Attach the regional forecast sheets first');
+  const fd = new FormData(); for (const f of rgFiles) fd.append('regions', f, f.name); if (pmFile) fd.append('product_master', pmFile, pmFile.name);
+  const r = await fetch('upload', {method: 'POST', body: fd});
+  if (!r.ok) throw new Error('Upload failed: HTTP ' + r.status);
+  runId = (await r.json()).run_id; pipe.filesDirty = false; pipe.text = {};
+  $('sumbody').innerHTML = EMPTY; $('summeta').textContent = 'No consolidation yet';
+}
+$('pipeline').addEventListener('click', async e => {
+  const b = e.target.closest('.prun'); if (!b || b.disabled || busy) return;
+  const k = b.dataset.agent;
+  lockUi(true, 'Running ' + NAME[k] + '…'); status('Calling ' + NAME[k] + ' directly over A2A (no orchestrator)…');
+  let r;
+  try {
+    await ensureRun(); await refreshStatus();
+    startTimer(NAME[k] + ' · run on its own'); setStep(k, 'running', DESC[k]);
+    r = await streamRun('agent_run_stream', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                             body: JSON.stringify({run_id: runId, agent: k})});
+  } catch (err) { r = {ok: false, err: err.message}; }
+  stopTimer();
+  const st = await refreshStatus();
+  lockUi(false);
+  if (r.ok) {
+    setRun('done', NAME[k] + ' done · ' + new Date().toLocaleTimeString('en-US', {hour: '2-digit', minute: '2-digit'}));
+    if (r.workbook) { status(NAME[k] + ' ran on its own. Every agent is up to date, so the summary and workbook were rebuilt.'); loadSummary(); }
+    else status(NAME[k] + ' ran on its own. ' + (r.hint || ''));
+  } else {
+    setRun('error', NAME[k] + ' failed'); setStep(k, 'error', r.err || 'Failed');
+    status(NAME[k] + ' could not run: ' + (r.err || 'see the agents above') + '.', true);
+  }
 });
 
 /* ---------- planning assistant ---------- */
@@ -290,7 +382,7 @@ async function loadSummary() {
 /* ---------- new consolidation ---------- */
 $('newchat').addEventListener('click', e => {
   e.preventDefault(); if (busy) return;
-  runId = null; rgFiles = []; pmFile = null; renderFiles(); renderPm(); clearChat();
+  runId = null; rgFiles = []; pmFile = null; pipe.filesDirty = false; pipe.text = {}; renderFiles(); renderPm(); clearChat();
   $('pipeline').hidden = true; $('pipeline').innerHTML = ''; setDownload(false); setRun('idle', 'No run yet');
   $('sumbody').innerHTML = EMPTY; $('summeta').textContent = 'No consolidation yet'; readyText();
   document.querySelectorAll('.nav a').forEach(a => a.classList.remove('active')); $('navcons').classList.add('active');

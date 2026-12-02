@@ -1,8 +1,8 @@
 """MCP tool for the Forecaster agent: forecast_consensus.
 
-Served by the shared MCP server (mcp_server/server.py) over Streamable HTTP.
-Reads intake.json, builds the consensus plan + forecast value added, writes
-forecast.json."""
+Served over MCP by the Forecaster's own MCP server (started inside its container).
+Needs: intake.json (Data Steward). Produces: forecast.json (consensus plan +
+forecast value added)."""
 from __future__ import annotations
 
 from engine import forecast
@@ -12,6 +12,8 @@ from shared import run_store as S
 def forecast_consensus(run_id: str) -> str:
     """Build the SKU x month consensus plan vs. the statistical baseline and
     the forecast-value-added analysis."""
+    if msg := S.not_ready(run_id, {"intake.json": "Data Steward"}):
+        return msg
     intake = S.read_json(run_id, "intake.json")
     data = S.obj_to_df(intake.get("data"))
     fc = forecast.run(data)

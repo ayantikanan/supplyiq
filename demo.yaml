@@ -8,14 +8,14 @@ ui_service: adk-orchestrator
 
 architecture:
   llm: Gemini 2.5 Flash on Vertex AI (no API key — runtime service account)
-  orchestrator: agents/orchestrator/       # ADK SequentialAgent, drives the fleet over A2A
+  orchestrator: agents/orchestrator/       # runs the agents by dependency over A2A (Stock Planner || Cost in parallel)
   analyst: agents/analyst/                 # chatbot LlmAgent (agent.py) + tools.py
-  remote_a2a_agents:                       # each folder: agent.py, main.py (A2A), agent_card.json, tool.py (MCP tool)
+  remote_a2a_agents:                       # independent: each runs alone too; folder = agent.py, main.py (A2A), agent_card.json, tool.py
     - agents/remote_a2a/data_steward       # intake: validate + normalise the sheets
     - agents/remote_a2a/forecaster         # consensus + FVA
     - agents/remote_a2a/stock_planner      # supply projection + risk
     - agents/remote_a2a/cost               # drug cost + freight -> landed cost, margin
-  mcp_tools: mcp_server/server.py          # FastMCP over Streamable HTTP (/mcp); serves the agents' tool.py files
+  mcp_tools: mcp_server/server.py          # each agent starts its own copy (stdio) serving only its tool; adk-mcp-tools is optional
   engine: engine/                          # deterministic maths (no LLM arithmetic)
   io: Excel in (regional sheets + optional product master) -> Excel out (one workbook)
 
@@ -51,8 +51,19 @@ steps:
       - Product master (optional): data/reference/product_master_with_commute.xlsx
       - Click Run consolidation
     expect: >
-      A live progress card: Data Steward -> Forecaster -> Stock Planner -> Cost ->
-      Workbook, each ticking off over A2A. The plan summary fills in on the right.
+      The Agents card: Data Steward -> Forecaster, then Stock Planner and Cost run
+      at the same time (both marked "parallel"), then the Workbook. The plan summary
+      fills in on the right.
+
+  - step: 4b
+    name: Run an agent on its own
+    ui:
+      - Click "Run" on the Forecaster row
+    expect: >
+      Only the Forecaster runs, called directly over A2A (no orchestrator). Stock
+      Planner, Cost and the Workbook turn "out of date". Click Run on Stock Planner
+      and Cost; once both are up to date the workbook and summary rebuild by themselves.
+      On a fresh upload only Data Steward can run; the others say what they need first.
 
   - step: 5
     name: Download and review the workbook

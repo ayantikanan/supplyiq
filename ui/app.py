@@ -18,7 +18,8 @@ from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
 from agents.analyst.agent import root_agent as analyst_agent
-from agents.orchestrator.agent import root_agent as orchestrator_agent
+from agents.common import NEEDS, PIPELINE_ORDER, PRODUCES, ROLES, stages
+from agents.orchestrator.agent import build_orchestrator, remote_agent
 from shared import reports
 from shared import run_store as S
 
@@ -28,9 +29,12 @@ app = FastAPI(title="SupplyIQ — S&OP ADK fleet")
 STATIC = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 _session_service = InMemorySessionService()
-_orchestrator = orchestrator_agent
-_runner = Runner(app_name="sop_adk", agent=_orchestrator,
-                 session_service=_session_service)
+
+
+def _pipeline_runner(roles: list[str] | None = None) -> Runner:
+    """A runner for an orchestrator over `roles` (default: all agents)."""
+    return Runner(app_name="sop_adk", agent=build_orchestrator(roles),
+                  session_service=_session_service)
 
 
 # Analyst chatbot — a tool-using Gemini ADK agent. It calls query_planning_data
@@ -132,13 +136,13 @@ async def agents_status():
 
 
 async def _drive_pipeline(run_id: str) -> list[str]:
-    await _session_service.create_session(app_name="sop_adk", user_id="demo",
-                                          session_id=run_id)
+    sid = f"{run_id}-{_uuid.uuid4().hex[:6]}"
+    await _session_service.create_session(app_name="sop_adk", user_id="demo", session_id=sid)
     msg = types.Content(role="user", parts=[types.Part(
         text=f"run_id={run_id}\nRun your step of the S&OP consolidation pipeline.")])
     trace: list[str] = []
-    async for event in _runner.run_async(user_id="demo", session_id=run_id,
-                                         new_message=msg):
+    async for event in _pipeline_runner().run_async(user_id="demo", session_id=sid,
+                                                    new_message=msg):
         c = getattr(event, "content", None)
         author = getattr(event, "author", "?")
         if c and getattr(c, "parts", None):
@@ -215,11 +219,11 @@ async def ask(payload: dict):
 # Live progress (NDJSON streaming): consolidate + ask report what the agents do
 # --------------------------------------------------------------------------- #
 _STREAM_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
-_ORDER = ["data_steward", "forecaster", "stock_planner", "cost"]
+_ROLE_OF = {ROLES[r][0]: r for r in PIPELINE_ORDER}      # agent name -> role
 _STEP_LABEL = {
-    "data_steward": "Validating & normalising the regional sheets",
+    "data-steward": "Validating & normalising the regional sheets",
     "forecaster": "Building the consensus forecast & forecast value added",
-    "stock_planner": "Projecting stock, capacity & supply risk",
+    "stock-planner": "Projecting stock, capacity & supply risk",
     "cost": "Pricing the plan: drug cost + freight → landed cost & margin",
 }
 _TOOL_LABEL = {
@@ -240,6 +244,124 @@ def _event_text(event) -> str:
                     if getattr(p, "text", None) and not getattr(p, "thought", False)).strip()
 
 
+def _step(role: str, state: str, text: str) -> str:
+    """One progress line for the UI (keyed by the agent name)."""
+    return _line({"type": "step", "key": ROLES[role][0], "state": state, "text": text})
+
+
+def _running_text(role: str, stage: list[str]) -> str:
+    others = [ROLES[r][0].replace("_", " ").title() for r in stage if r != role]
+    return _STEP_LABEL[role] + (f" (in parallel with {', '.join(others)})" if others else "")
+
+
+async def _run_stages(run_id: str, roles: list[str], direct: bool = False):
+    """Run `roles` by dependency and yield UI progress lines as agents finish.
+    direct=True (one role): call that agent straight over A2A, no orchestrator.
+    Raises RuntimeError when an agent reports it could not run."""
+    plan = stages(roles)
+    if direct and len(roles) != 1:
+        raise ValueError("direct runs take exactly one agent")
+    runner = (Runner(app_name="sop_adk", agent=remote_agent(roles[0]),
+                     session_service=_session_service)
+              if direct else _pipeline_runner(roles))
+    sid = f"{run_id}-{_uuid.uuid4().hex[:6]}"
+    await _session_service.create_session(app_name="sop_adk", user_id="demo", session_id=sid)
+    msg = types.Content(role="user", parts=[types.Part(
+        text=f"run_id={run_id}\nRun your step of the S&OP consolidation pipeline.")])
+    stage_i, done = 0, set()
+    for r in plan[0]:
+        yield _step(r, "running", _running_text(r, plan[0]))
+    async for event in runner.run_async(user_id="demo", session_id=sid, new_message=msg):
+        role = _ROLE_OF.get(getattr(event, "author", ""))
+        if role is None or role in done:
+            continue
+        text = _event_text(event)
+        if not text:
+            continue
+        done.add(role)
+        low = text.lower()
+        if low.startswith("cannot run yet") or low.startswith("no run_id"):
+            yield _step(role, "error", text[:240])
+            raise RuntimeError(f"{ROLES[role][0]}: {text}")
+        yield _step(role, "done", text[:240])
+        # when the whole stage is done, start the next one
+        if stage_i < len(plan) and set(plan[stage_i]) <= done:
+            stage_i += 1
+            if stage_i < len(plan):
+                for r in plan[stage_i]:
+                    yield _step(r, "running", _running_text(r, plan[stage_i]))
+    missing = [r for r in roles if r not in done]
+    if missing:
+        raise RuntimeError("no reply from " + ", ".join(ROLES[r][0] for r in missing))
+
+
+async def _finish_workbook(run_id: str, note: str):
+    """Assemble the workbook (+ Gemini narrative), store it, and report it."""
+    global LAST_RUN_ID
+    yield _line({"type": "step", "key": "workbook", "state": "running",
+                 "text": "Assembling the workbook & writing the executive narrative (Gemini)"})
+    out = await asyncio.to_thread(reports.assemble_workbook, run_id, True)
+    data = Path(out).read_bytes()
+    await asyncio.to_thread(S.save_output, run_id, data)
+    LAST_RUN_ID = run_id
+    yield _line({"type": "step", "key": "workbook", "state": "done",
+                 "text": f"Workbook ready — {len(data) // 1024} KB{note}"})
+    yield _line({"type": "done", "run_id": run_id, "workbook": True})
+
+
+async def _save_uploads(run_id: str, files: list[tuple[str, bytes]], pm_bytes: bytes | None) -> None:
+    for i, (name, data) in enumerate(files, 1):
+        if not name.lower().startswith("region_"):
+            name = f"region_{i:02d}_{name}"
+        await asyncio.to_thread(S.save_input, run_id, name, data)
+    if pm_bytes:
+        await asyncio.to_thread(S.save_master, run_id, pm_bytes)
+
+
+def _run_status(run_id: str) -> dict:
+    """Per agent: has it run, is its result out of date (an input it uses was
+    produced again after it ran), and can it run now (are its inputs there)."""
+    upd = {r: S.updated(run_id, PRODUCES[r]) for r in PIPELINE_ORDER}
+    has_inputs = S.has_inputs(run_id)
+    stale: dict[str, bool] = {}
+    agents = {}
+    for r in PIPELINE_ORDER:                     # PIPELINE_ORDER lists needs first
+        name = lambda x: ROLES[x][0]             # noqa: E731
+        changed = [n for n in NEEDS[r] if upd[r] and upd[n] and (upd[n] > upd[r] or stale[n])]
+        stale[r] = bool(changed)
+        missing = [n for n in NEEDS[r] if not upd[n]]
+        agents[name(r)] = {
+            "done": upd[r] is not None, "stale": stale[r],
+            "updated": upd[r], "changed": [name(n) for n in changed],
+            "missing": [name(n) for n in missing],
+            "ready": has_inputs if not NEEDS[r] else not missing,
+        }
+    complete = all(upd.values()) and not any(stale.values())
+    wb = S.updated(run_id, S.OUTPUT_NAME)
+    latest = max((v for v in upd.values() if v), default=None)
+    workbook = "none" if wb is None else ("fresh" if latest is None or wb >= latest else "stale")
+    return {"run_id": run_id, "agents": agents, "complete": complete, "workbook": workbook}
+
+
+@app.get("/run_status")
+async def run_status(run_id: str):
+    return JSONResponse(await asyncio.to_thread(_run_status, run_id))
+
+
+@app.post("/upload")
+async def upload(regions: list[UploadFile] = File(...),
+                 product_master: UploadFile | None = File(None)):
+    """Store the inputs for a new run without running any agent, so the agents
+    can then be run one at a time."""
+    run_id = uuid.uuid4().hex[:12]
+    files = [(Path(uf.filename or f"region_{i}.xlsx").name, await uf.read())
+             for i, uf in enumerate(regions, 1)]
+    pm_bytes = (await product_master.read()
+                if product_master is not None and product_master.filename else None)
+    await _save_uploads(run_id, files, pm_bytes)
+    return JSONResponse({"run_id": run_id, "files": len(files)})
+
+
 @app.post("/consolidate_stream")
 async def consolidate_stream(regions: list[UploadFile] = File(...),
                              product_master: UploadFile | None = File(None)):
@@ -250,53 +372,54 @@ async def consolidate_stream(regions: list[UploadFile] = File(...),
                 if product_master is not None and product_master.filename else None)
 
     async def gen():
-        global LAST_RUN_ID
         try:
-            for i, (name, data) in enumerate(files, 1):
-                if not name.lower().startswith("region_"):
-                    name = f"region_{i:02d}_{name}"
-                await asyncio.to_thread(S.save_input, run_id, name, data)
-            if pm_bytes:
-                await asyncio.to_thread(S.save_master, run_id, pm_bytes)
-            yield _line({"type": "start", "run_id": run_id, "files": len(files)})
-            yield _line({"type": "step", "key": "data_steward", "state": "running",
-                         "text": _STEP_LABEL["data_steward"]})
+            await _save_uploads(run_id, files, pm_bytes)
+            yield _line({"type": "start", "run_id": run_id, "files": len(files),
+                         "roles": [ROLES[r][0] for r in PIPELINE_ORDER]})
+            async for ln in _run_stages(run_id, list(PIPELINE_ORDER)):
+                yield ln
+            async for ln in _finish_workbook(run_id, f", {len(files)} regional sheet(s)"):
+                yield ln
+        except Exception as exc:  # pragma: no cover
+            yield _line({"type": "error", "text": f"{type(exc).__name__}: {exc}"})
 
-            await _session_service.create_session(app_name="sop_adk", user_id="demo",
-                                                  session_id=run_id)
-            msg = types.Content(role="user", parts=[types.Part(
-                text=f"run_id={run_id}\nRun your step of the S&OP consolidation pipeline.")])
-            done: set[str] = set()
-            async for event in _runner.run_async(user_id="demo", session_id=run_id,
-                                                 new_message=msg):
-                author = getattr(event, "author", "")
-                if author not in _STEP_LABEL or author in done:
-                    continue
-                text = _event_text(event)
-                if not text:
-                    continue
-                # an agent answered over A2A: close any earlier step still open,
-                # mark this one done, and start the next
-                for k in _ORDER[:_ORDER.index(author)]:
-                    if k not in done:
-                        done.add(k)
-                        yield _line({"type": "step", "key": k, "state": "done", "text": "Completed"})
-                done.add(author)
-                yield _line({"type": "step", "key": author, "state": "done", "text": text[:240]})
-                nxt = _ORDER.index(author) + 1
-                if nxt < len(_ORDER):
-                    yield _line({"type": "step", "key": _ORDER[nxt], "state": "running",
-                                 "text": _STEP_LABEL[_ORDER[nxt]]})
+    return StreamingResponse(gen(), media_type="application/x-ndjson", headers=_STREAM_HEADERS)
 
-            yield _line({"type": "step", "key": "workbook", "state": "running",
-                         "text": "Assembling the workbook & writing the executive narrative (Gemini)"})
-            out = await asyncio.to_thread(reports.assemble_workbook, run_id, True)
-            data = Path(out).read_bytes()
-            await asyncio.to_thread(S.save_output, run_id, data)
-            LAST_RUN_ID = run_id
-            yield _line({"type": "step", "key": "workbook", "state": "done",
-                         "text": f"Workbook ready — {len(data) // 1024} KB, {len(files)} regional sheet(s)"})
-            yield _line({"type": "done", "run_id": run_id})
+
+@app.post("/agent_run_stream")
+async def agent_run_stream(payload: dict):
+    """Run ONE agent on its own, called directly over A2A (no orchestrator).
+    Earlier results it needs are read from the run; agents that use its output
+    are not re-run, they show as out of date until you run them. The workbook is
+    rebuilt once every agent's result is present and up to date."""
+    run_id = (payload.get("run_id") or "").strip()
+    key = (payload.get("agent") or "").strip()
+    role = _ROLE_OF.get(key, key)
+    if role not in ROLES:
+        return JSONResponse({"error": f"unknown agent '{key}'"}, status_code=400)
+    if not run_id:
+        return JSONResponse({"error": "Attach the regional sheets first."}, status_code=400)
+    st = await asyncio.to_thread(_run_status, run_id)
+    me = st["agents"][ROLES[role][0]]
+    if not me["ready"]:
+        need = ", ".join(n.replace("_", " ").title() for n in me["missing"]) or "the regional sheets"
+        return JSONResponse({"error": f"{ROLES[role][0].replace('_', ' ').title()} needs {need} first."},
+                            status_code=409)
+
+    async def gen():
+        try:
+            yield _line({"type": "start", "run_id": run_id, "agent": ROLES[role][0]})
+            async for ln in _run_stages(run_id, [role], direct=True):
+                yield ln
+            after = await asyncio.to_thread(_run_status, run_id)
+            if after["complete"]:
+                async for ln in _finish_workbook(run_id, f" (after running {ROLES[role][0].replace('_', ' ').title()})"):
+                    yield ln
+            else:
+                todo = [n for n, a in after["agents"].items() if not a["done"] or a["stale"]]
+                yield _line({"type": "done", "run_id": run_id, "workbook": False,
+                             "text": "Run " + ", ".join(t.replace("_", " ").title() for t in todo)
+                                     + " to update the workbook and summary."})
         except Exception as exc:  # pragma: no cover
             yield _line({"type": "error", "text": f"{type(exc).__name__}: {exc}"})
 

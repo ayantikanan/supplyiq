@@ -144,23 +144,13 @@ def run(
         ]
     )
 
-    # ---- Cost of expiry write-off risk (ties to supply agent) ------------- #
-    if supply_risk is not None and not supply_risk.empty and "Expiry_Writeoff_Units" in supply_risk.columns:
-        waste = supply_risk[supply_risk["Expiry_Writeoff_Units"] > 0][
-            ["SKU", "Product", "Expiry_Writeoff_Units"]
-        ].copy()
-        if not waste.empty:
-            unit_cogs = pm["Unit_COGS"]
-            waste["Unit_COGS"] = waste["SKU"].map(unit_cogs).fillna(0.0)
-            waste["Writeoff_Cost"] = (
-                waste["Expiry_Writeoff_Units"] * waste["Unit_COGS"]
-            ).round(2)
-            result.waste = waste.sort_values("Writeoff_Cost", ascending=False)
-            total_waste = float(waste["Writeoff_Cost"].sum())
-            result.notes.append(
-                f"Expiry write-off exposure: {C.CURRENCY} {total_waste:,.0f} "
-                f"across {len(waste)} SKU(s)."
-            )
+    # ---- Cost of expiry write-off risk (needs the supply agent's output) --- #
+    # Optional here: when the Cost and Stock Planner agents run in parallel the
+    # write-off is priced afterwards with writeoff_cost().
+    waste, note = writeoff_cost(supply_risk, product_master)
+    if not waste.empty:
+        result.waste = waste
+        result.notes.append(note)
 
     result.notes.insert(
         0,
@@ -172,3 +162,27 @@ def run(
         f"{safe_div(total_net, total_rev):.0%} net margin after commute.",
     )
     return result
+
+
+def writeoff_cost(supply_risk: pd.DataFrame | None,
+                  product_master: pd.DataFrame | None) -> tuple[pd.DataFrame, str]:
+    """Price the expiry write-off risk the supply agent found: units at risk x
+    unit COGS. Returns (table, note); an empty table when there is nothing at risk."""
+    empty = pd.DataFrame()
+    if (supply_risk is None or supply_risk.empty
+            or "Expiry_Writeoff_Units" not in supply_risk.columns
+            or product_master is None or product_master.empty
+            or "Unit_COGS" not in product_master.columns):
+        return empty, ""
+    waste = supply_risk[supply_risk["Expiry_Writeoff_Units"] > 0][
+        ["SKU", "Product", "Expiry_Writeoff_Units"]
+    ].copy()
+    if waste.empty:
+        return empty, ""
+    unit_cogs = product_master.set_index("SKU")["Unit_COGS"]
+    waste["Unit_COGS"] = waste["SKU"].map(unit_cogs).fillna(0.0)
+    waste["Writeoff_Cost"] = (waste["Expiry_Writeoff_Units"] * waste["Unit_COGS"]).round(2)
+    waste = waste.sort_values("Writeoff_Cost", ascending=False)
+    total = float(waste["Writeoff_Cost"].sum())
+    return waste, (f"Expiry write-off exposure: {C.CURRENCY} {total:,.0f} "
+                   f"across {len(waste)} SKU(s).")

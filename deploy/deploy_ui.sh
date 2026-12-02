@@ -21,10 +21,12 @@ if git rev-parse --git-dir >/dev/null 2>&1 && [ -n "$(git status --porcelain 2>/
 fi
 IMAGE="${REGION}-docker.pkg.dev/${PROJECT}/qi-ai-cloudrun/adk-sop:${TAG}"
 
-echo ">> [1/3] signed in as: $(gcloud config get-value account 2>/dev/null)"
-if [ -z "$(gcloud config get-value account 2>/dev/null)" ]; then
-  echo "   Not signed in. Run: gcloud auth login"; exit 1
+echo ">> [1/3] checking your gcloud sign-in"
+if ! gcloud auth print-access-token >/dev/null 2>&1; then
+  echo "   Not signed in, or the sign-in has expired. Run:  gcloud auth login   then run this script again."
+  exit 1
 fi
+echo "   signed in as: $(gcloud config get-value account 2>/dev/null)"
 
 echo ">> [2/3] building ${IMAGE} with Cloud Build (about 2-3 minutes)"
 gcloud builds submit --config deploy/cloudbuild.yaml --substitutions "_IMAGE=${IMAGE}" \

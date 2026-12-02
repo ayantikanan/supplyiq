@@ -1,6 +1,6 @@
 {
   "name": "sop_orchestrator",
-  "description": "S&OP Orchestrator (ADK SequentialAgent). Serves the SupplyIQ UI, and drives the four remote agents over A2A in order: data_steward -> forecaster -> stock_planner -> cost, then assembles the consolidated Excel workbook. Hosts the planning-assistant (analyst) agent.",
+  "description": "S&OP Orchestrator (ADK). Serves the SupplyIQ UI and runs the four remote agents over A2A by their dependencies: data_steward -> forecaster -> (stock_planner || cost in parallel), then assembles the consolidated Excel workbook. Each agent can also be run on its own. Hosts the planning-assistant (analyst) agent.",
   "url": "<set at runtime: PUBLIC_URL on Cloud Run, http://localhost:PORT locally>",
   "version": "1.0.0",
   "protocolVersion": "0.3.0",

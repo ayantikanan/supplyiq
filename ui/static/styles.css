@@ -125,6 +125,16 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .pstep.done .pi{background:var(--ok);color:#fff}.pstep.done .pi::after{content:"✓"}
 .pstep.error .pi{background:var(--bad);color:#fff}.pstep.error .pi::after{content:"!"}
 .pstep.error small{color:var(--bad)}
+.pstep .ptag{font-style:normal;font-size:10.5px;font-weight:600;color:var(--brand-d);background:var(--brand-50);
+  border:1px solid var(--brand-100);border-radius:999px;padding:1px 7px;margin-left:6px;vertical-align:1px}
+.pstep.wait.ready{opacity:1}.pstep.wait.ready .pi{border-color:var(--brand-100)}
+.pstep.stale .pi{background:var(--warn);color:#fff}.pstep.stale .pi::after{content:"↻"}.pstep.stale small{color:var(--warn)}
+.pstep .prun{display:inline-flex;align-items:center;gap:5px;font:inherit;font-size:11.5px;font-weight:600;color:var(--brand);
+  background:#fff;border:1px solid var(--brand-100);border-radius:7px;padding:4px 10px;cursor:pointer;margin-left:6px}
+.pstep .prun svg{width:11px;height:11px;fill:currentColor;stroke:none}
+.pstep .prun:hover:not(:disabled){background:var(--brand-50)}
+.pstep .prun:disabled,.pipeline.busy .pstep .prun{opacity:.45;cursor:not-allowed}
+.ptitle .phint{color:var(--mut);font-size:11.5px;margin-left:10px;flex:1}
 @keyframes spin{to{transform:rotate(360deg)}}
 
 /* ---------- assistant ---------- */

@@ -124,7 +124,44 @@ def read_json(run_id: str, name: str) -> dict:
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
 
-_OUT_NAME = "consolidated_forecast.xlsx"
+def has_json(run_id: str, name: str) -> bool:
+    """True when this run already has the result file `name` (e.g. forecast.json)."""
+    if _IS_GCS:
+        return _blob(run_id, name).exists()
+    return (_local_run_dir(run_id) / name).exists()
+
+
+def has_inputs(run_id: str) -> bool:
+    """True when at least one regional sheet was uploaded for this run."""
+    if _IS_GCS:
+        _, prefix = _gcs_split()
+        base = "/".join([p for p in [prefix, run_id, "input"] if p])
+        return any(True for _ in _bucket().list_blobs(prefix=base + "/", max_results=1))
+    d = _local_run_dir(run_id) / "input"
+    return d.exists() and any(d.iterdir())
+
+
+def updated(run_id: str, name: str) -> float | None:
+    """When this run's file `name` was last written (epoch seconds), or None."""
+    if _IS_GCS:
+        blob = _bucket().get_blob(_blob(run_id, name).name)
+        return blob.updated.timestamp() if blob is not None and blob.updated else None
+    p = _local_run_dir(run_id) / name
+    return p.stat().st_mtime if p.exists() else None
+
+
+def not_ready(run_id: str, needs: dict[str, str]) -> str:
+    """Check a tool's inputs. `needs` maps a run file to the agent that makes it.
+    Returns "" when everything is there, else a one-line 'cannot run yet' reply."""
+    missing = [agent for f, agent in needs.items() if not has_json(run_id, f)]
+    if not missing:
+        return ""
+    return ("Cannot run yet: this step needs the output of the "
+            + " and ".join(missing) + " agent" + ("s" if len(missing) > 1 else "")
+            + " for run " + run_id + ". Run that first.")
+
+
+OUTPUT_NAME = _OUT_NAME = "consolidated_forecast.xlsx"
 
 
 def save_output(run_id: str, data: bytes) -> None:

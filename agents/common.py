@@ -28,6 +28,10 @@ from mcp import StdioServerParameters
 MODEL = os.environ.get("ADK_MODEL", "gemini-2.5-flash")
 
 MCP_URL = os.environ.get("MCP_URL", "").strip().rstrip("/")
+# Where an agent's tool runs. "local" (default): each agent starts its own MCP
+# server inside its own container (stdio), so no agent depends on another
+# service for its tools. "shared": use the MCP server at MCP_URL instead.
+MCP_MODE = os.environ.get("MCP_MODE", "local").strip().lower()
 
 ROLES = {
     "data-steward": ("data_steward", "intake_sheets",
@@ -39,17 +43,43 @@ ROLES = {
     "cost": ("cost", "cost_plan",
              "Price the plan: goods + commute = landed cost, net margin."),
 }
-
 A2A_PORTS = {"data-steward": 8101, "forecaster": 8102,
              "stock-planner": 8103, "cost": 8104}
 
-PIPELINE_ORDER = ["data-steward", "forecaster", "stock-planner", "cost"]
+# Each agent's contract: the run files it reads and the one it writes. The
+# orchestrator derives the run order from these, so agents with no dependency
+# on each other (stock-planner and cost) run in parallel.
+PRODUCES = {"data-steward": "intake.json", "forecaster": "forecast.json",
+            "stock-planner": "supply.json", "cost": "cost.json"}
+NEEDS = {"data-steward": [],
+         "forecaster": ["data-steward"],
+         "stock-planner": ["forecaster"],
+         "cost": ["data-steward", "forecaster"]}
+PIPELINE_ORDER = ["data-steward", "forecaster", "stock-planner", "cost"]   # display order
+
+
+def stages(roles: list[str] | None = None) -> list[list[str]]:
+    """Group roles into stages: every role in a stage has all of its needs met by
+    earlier stages (or by run files that already exist), so a stage's roles can
+    run in parallel. Roles outside `roles` are treated as already done."""
+    todo = [r for r in PIPELINE_ORDER if roles is None or r in roles]
+    done = set(PIPELINE_ORDER) - set(todo)
+    out: list[list[str]] = []
+    while todo:
+        ready = [r for r in todo if all(n in done for n in NEEDS[r])]
+        if not ready:
+            raise ValueError(f"dependency cycle among {todo}")
+        out.append(ready)
+        done.update(ready)
+        todo = [r for r in todo if r not in ready]
+    return out
 
 
 def _mcp_toolset(tool_name: str) -> MCPToolset:
-    """Connect the agent to the sop-tools MCP server and expose only this
-    agent's single tool. Streamable HTTP when MCP_URL is set, else stdio."""
-    if MCP_URL:
+    """Connect the agent to its MCP tool. By default the agent starts its own MCP
+    server (stdio, in this container) that serves only this agent's tool; with
+    MCP_MODE=shared it uses the MCP server at MCP_URL (Streamable HTTP)."""
+    if MCP_MODE == "shared" and MCP_URL:
         conn = StreamableHTTPConnectionParams(
             url=f"{MCP_URL}/mcp", timeout=120, sse_read_timeout=300)
     else:
@@ -57,7 +87,7 @@ def _mcp_toolset(tool_name: str) -> MCPToolset:
             server_params=StdioServerParameters(
                 command=sys.executable,
                 args=["-m", "mcp_server.server"],
-                env=dict(os.environ),
+                env={**os.environ, "MCP_TOOLS": tool_name},
             ),
             timeout=120,
         )
@@ -71,7 +101,8 @@ def _instruction(role: str, what: str) -> str:
         "The conversation contains a line formatted exactly as `run_id=<ID>`. "
         "Call your single tool exactly once, passing that <ID> as the `run_id` "
         "argument. Then reply with ONLY the tool's returned summary text — no "
-        "extra words. If you cannot find a run_id, say 'no run_id found'."
+        "extra words, even when the tool says it cannot run yet. If you cannot "
+        "find a run_id, say 'no run_id found'."
     )
 
 

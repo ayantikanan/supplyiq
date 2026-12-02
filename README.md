@@ -1,18 +1,38 @@
 # SupplyIQ — S&OP consolidation with ADK agents, A2A and MCP
 
 Regional forecast sheets in, one consolidated S&OP plan out — built as a fleet of
-**Google ADK** agents (Gemini 2.5 Flash on Vertex AI) that talk over **A2A** and
-reach their tools through **MCP (Streamable HTTP)**. Every cost is in US dollars.
+**Google ADK** agents (Gemini 2.5 Flash on Vertex AI) that talk over **A2A**. Each
+agent is independent: its own Cloud Run service, with its own **MCP** tool server
+inside its container. Every cost is in US dollars.
 
 ```
-Browser ──► Orchestrator service (ui/ + agents/orchestrator + agents/analyst)
-              │  A2A (JSON-RPC over HTTPS), in order
-              ├──► Data Steward  ─┐
-              ├──► Forecaster    ─┤  MCP over Streamable HTTP (POST /mcp)
-              ├──► Stock Planner ─┼──────────────────────────► MCP tools server ──► core/ engine
-              └──► Cost          ─┘                                     │
-                         shared GCS run-store  ◄─────────────────────────┘
+Browser ──► UI service (ui/ + agents/orchestrator + agents/analyst)
+              │
+              │  "Run consolidation": the orchestrator runs every agent by dependency
+              │     Data Steward ─► Forecaster ─► ┌ Stock Planner ┐  (in parallel)
+              │                                   └ Cost          ┘
+              │  "Run" on one agent: the UI calls just that agent, no orchestrator
+              │
+              ├─A2A─► Data Steward   [ agent ─MCP (stdio)─► its own tool server ]
+              ├─A2A─► Forecaster     [ agent ─MCP (stdio)─► its own tool server ]
+              ├─A2A─► Stock Planner  [ agent ─MCP (stdio)─► its own tool server ]
+              └─A2A─► Cost           [ agent ─MCP (stdio)─► its own tool server ]
+                          all tools ──► engine/ (deterministic maths) ──► shared GCS run-store
 ```
+
+### Running the agents
+
+- **All at once.** *Run consolidation* hands the run to the orchestrator. It reads each
+  agent's declared inputs (`NEEDS` in `agents/common.py`) and runs the agents in stages;
+  agents in the same stage (Stock Planner and Cost) run in parallel.
+- **One at a time.** Each agent row in the UI has its own *Run* button. It calls only
+  that agent, directly over A2A. An agent can run once the results it needs exist
+  (Forecaster needs Data Steward; Stock Planner needs Forecaster; Cost needs Data
+  Steward and Forecaster). When an earlier agent runs again, the agents that use its
+  result are marked *out of date* until you run them; nothing re-runs by itself.
+- The workbook and summary rebuild automatically once all four results are present
+  and up to date. The expiry write-off (it needs both Stock Planner and Cost) is
+  priced at that point.
 
 ## Folder layout
 
@@ -65,10 +85,10 @@ sop_forecast_adk/
 
 | Piece | What it is | Talks to |
 |---|---|---|
-| **Orchestrator** (`agents/orchestrator`) | ADK `SequentialAgent`; runs the four agents in a fixed order | the agents, over **A2A** |
-| **Remote A2A agents** (`agents/remote_a2a/*`) | Gemini `LlmAgent`s, each its own Cloud Run service with a public agent card | their one tool (`tool.py`), over **MCP** |
+| **Orchestrator** (`agents/orchestrator`) | Builds an ADK `SequentialAgent` of stages from the agents' dependencies; a stage with several agents is a `ParallelAgent` | the agents, over **A2A** |
+| **Remote A2A agents** (`agents/remote_a2a/*`) | Gemini `LlmAgent`s, each its own Cloud Run service with a public agent card; each starts its own MCP tool server (stdio) serving only its `tool.py`, which checks its inputs exist before running | their own tool, over **MCP** |
 | **Analyst** (`agents/analyst`) | Gemini `LlmAgent` chatbot with 2 tools (plan data, demand vs supply) | `shared/reports` (in-process tools) |
-| **MCP tools server** (`mcp_server`) | FastMCP, Streamable HTTP, stateless JSON; serves each agent's `tool.py` | `engine/` + GCS |
+| **MCP tools server** (`mcp_server`) | FastMCP. Started by each agent over stdio with `MCP_TOOLS=<its tool>`; also deployable as `adk-mcp-tools` (Streamable HTTP, all four tools) for other MCP clients | `engine/` + GCS |
 | **engine/** | Deterministic maths: consolidation, forecast, supply, cost, workbook | — |
 
 Gemini decides *which* tool to call and writes narratives/answers; every number is
@@ -83,7 +103,7 @@ computed by `engine/`, so results are exact and repeatable.
 | `adk-forecaster` | `forecaster` | `agents/remote_a2a/forecaster/main.py` |
 | `adk-stock-planner` | `stock-planner` | `agents/remote_a2a/stock_planner/main.py` |
 | `adk-cost` | `cost` | `agents/remote_a2a/cost/main.py` |
-| `adk-mcp-tools` | `mcp` | `mcp_server/server.py` (`/mcp`) |
+| `adk-mcp-tools` | `mcp` | `mcp_server/server.py` (`/mcp`); optional, the agents don't use it |
 
 ## Run
 
@@ -101,7 +121,8 @@ python serve.py          # agents on :8101-8104 (A2A), MCP over stdio, UI on :80
 | Env var | Meaning |
 |---|---|
 | `SERVICE_ROLE` | which service this container runs (unset = all-in-one) |
-| `MCP_URL` | MCP tools server base URL → agents use Streamable HTTP (unset = stdio) |
+| `MCP_MODE` | `local` (default): each agent runs its own MCP tool server; `shared`: use the server at `MCP_URL` |
+| `MCP_URL` | shared MCP tools server base URL (only with `MCP_MODE=shared`) |
 | `RUN_STORE` | `gs://bucket` (multi-service) or a local path |
 | `PUBLIC_URL` | an agent's own URL, advertised in its A2A agent card |
 | `DATA_STEWARD_URL` … `COST_URL` | where the orchestrator finds each agent |
