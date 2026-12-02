@@ -1,57 +1,179 @@
-# deployment.yaml — step-by-step guide to deploying SupplyIQ (sop_forecast_adk) to Cloud Run.
+# deployment.yaml — how SupplyIQ (sop_forecast_adk) is built, how the code flows, and
+# how to deploy and run it on Cloud Run, step by step.
 #
-# Follow the steps in order. Each step says what to run and what you should see.
-# Steps 1-4 are one-time setup; step 5 onwards is what you do on every release.
+# Read part 1 to understand the system, then follow part 2 in order.
+#   Part 1  architecture + code flow        (what runs where, and what calls what)
+#   Part 2  one-time setup (steps 1-4), then every release (steps 5-8)
+#   Part 3  using the app, operating it, troubleshooting
 #
-# Three ways to deploy. Pick one:
-#   A. CI/CD (recommended)  push to main -> GitHub Actions builds and deploys ONE service, adk-sop
-#                           (.github/workflows/deployment-cicd.yaml)
-#   B. Manual, one service  bash deploy/deploy_single.sh   -> adk-sop (everything in one container)
-#   C. Manual, six services bash deploy/deploy_multi.sh    -> adk-orchestrator + 4 A2A agents + adk-mcp-tools
+# Ways to deploy (step 6):
+#   A. Cloud Shell (recommended)   bash deploy/deploy_multi.sh   -> all services
+#   B. Your laptop (PowerShell)    same script, run through Git Bash
+#   C. UI only, quick              bash deploy/deploy_ui.sh      -> adk-orchestrator only
 #
-# Commands are written for bash (Linux, macOS, Git Bash or Cloud Shell on Windows).
+# Commands are bash (Cloud Shell, Linux, macOS, Git Bash). Windows PowerShell needs the
+# variants in step 6B: it does not accept "&&" or "~", and plain "bash" may start WSL.
 
-name: SupplyIQ — Cloud Run deployment guide
+name: SupplyIQ — architecture, code flow and deployment guide
 
 defaults:                                   # change these here AND in the files that use them
   project: qi-ai-sbx                        # GCP project the app runs in
   region: us-central1                       # Cloud Run, Artifact Registry and Gemini region
   artifact_registry_repo: qi-ai-cloudrun    # Docker repo: us-central1-docker.pkg.dev/qi-ai-sbx/qi-ai-cloudrun
   image: adk-sop                            # one image for every service (deploy/Dockerfile)
-  ci_service: adk-sop                       # the Cloud Run service CI/CD deploys
-  runtime_service_account: sop-forecast-run@qi-ai-sbx.iam.gserviceaccount.com     # what the app runs as
-  ci_deployer_service_account: sa-cicd-deployer@qi-platform-iac-prd.iam.gserviceaccount.com  # what GitHub Actions runs as
+  runtime_service_account: sop-forecast-run@qi-ai-sbx.iam.gserviceaccount.com   # what the app runs as
+  run_store_bucket: gs://qi-ai-sbx-adk-sop-runs   # shared run data (created by deploy_multi.sh)
   model: gemini-2.5-flash                   # Gemini on Vertex AI; no API key needed
+  github_repo: https://github.com/ayantikanan/supplyiq
   files_that_hold_these_values:
-    - .github/workflows/deployment-cicd.yaml    # env: block at the top
-    - deploy/deploy_single.sh                   # PROJECT / REGION / SERVICE / SA (overridable as env vars)
     - deploy/deploy_multi.sh                    # PROJECT / REGION / SA / BUCKET / MODEL (overridable as env vars)
+    - deploy/deploy_ui.sh                       # PROJECT / REGION / SERVICE
     - deploy/cloudbuild.yaml                    # _IMAGE default
     - deploy/Dockerfile                         # ENV defaults
 
-how_it_works:
-  image: >
-    deploy/Dockerfile builds one Python 3.11 image containing agents/, engine/, mcp_server/,
-    shared/, ui/ and serve.py. The data/ folder is NOT baked in; users upload their sheets in the UI.
-  entry_point: >
-    serve.py reads SERVICE_ROLE. Unset = everything in one process (the four A2A agents on
-    localhost:8101-8104, MCP over stdio, UI on $PORT). Set = just that role
-    (orchestrator | data-steward | forecaster | stock-planner | cost | mcp).
-  llm: >
-    Gemini is called through Vertex AI as the runtime service account
-    (GOOGLE_GENAI_USE_VERTEXAI=TRUE), so there are no API keys or secrets to manage.
-  run_store: >
-    Uploaded sheets and generated workbooks are kept in RUN_STORE: /tmp/sop_runs for a single
-    service, gs://<bucket> for six services (they have to share it).
+# ═════════════════════════════════════════════════════════════════════════════
+# PART 1 — ARCHITECTURE AND CODE FLOW
+# ═════════════════════════════════════════════════════════════════════════════
 
-# ─────────────────────────────────────────────────────────────────────────────
-# ONE-TIME SETUP
-# ─────────────────────────────────────────────────────────────────────────────
+architecture:
+  summary: >
+    Regional forecast sheets in, one consolidated S&OP workbook out. Four independent
+    Google ADK agents do the work, each its own Cloud Run service, reached over A2A
+    (Agent-to-Agent protocol). Each agent calls its one tool over MCP (Model Context
+    Protocol), through a tool server running inside its own container. Gemini decides
+    to call the tool and writes the narrative and chat answers; all numbers come from
+    plain Python (engine/), so they are exact and repeatable.
+
+  picture: |
+    Browser ──► adk-orchestrator  (UI + API + orchestrator + Analyst chatbot)
+                   │
+                   │  "Run consolidation"   orchestrator runs all agents by dependency
+                   │  "Run selected"        orchestrator runs only the ticked agents
+                   │  "Run" on one agent    UI calls that agent directly, no orchestrator
+                   │
+                   ├─A2A─► adk-data-steward   [ Gemini agent ─MCP stdio─► its tool.py ]
+                   ├─A2A─► adk-forecaster     [ Gemini agent ─MCP stdio─► its tool.py ]
+                   ├─A2A─► adk-stock-planner  [ Gemini agent ─MCP stdio─► its tool.py ]
+                   └─A2A─► adk-cost           [ Gemini agent ─MCP stdio─► its tool.py ]
+                                 every tool ─► engine/ (pandas maths) ─► shared GCS bucket
+
+    Run order by dependency:  Data Steward ─► Forecaster ─► ┌ Stock Planner ┐ (parallel)
+                                                            └ Cost          ┘ ─► Workbook
+
+  services:                                 # all built from ONE image; SERVICE_ROLE picks the part
+    - service: adk-orchestrator
+      role: orchestrator
+      code: ui/app.py, agents/orchestrator/, agents/analyst/, shared/
+      does: >
+        the web page and API; runs agents (all, selected, or one); builds the workbook;
+        hosts the Planning assistant (Analyst agent)
+    - service: adk-data-steward
+      role: data-steward
+      code: agents/remote_a2a/data_steward/
+      does: reads the regional sheets, maps column names, validates -> intake.json
+      needs: the uploaded sheets
+    - service: adk-forecaster
+      role: forecaster
+      code: agents/remote_a2a/forecaster/
+      does: consensus demand plan + forecast value added -> forecast.json
+      needs: intake.json
+    - service: adk-stock-planner
+      role: stock-planner
+      code: agents/remote_a2a/stock_planner/
+      does: stock projection, capacity, safety stock, expiry, risk grade -> supply.json
+      needs: forecast.json (+ product master)
+    - service: adk-cost
+      role: cost
+      code: agents/remote_a2a/cost/
+      does: drug cost + freight = landed cost, revenue, margins -> cost.json
+      needs: intake.json + forecast.json (not Stock Planner, so the two run in parallel)
+    - service: adk-mcp-tools
+      role: mcp
+      code: mcp_server/server.py
+      does: >
+        OPTIONAL. All four tools over Streamable HTTP at /mcp, for other MCP clients.
+        The SupplyIQ agents do not use it.
+
+  one_agent_folder:                         # every remote agent folder is self-contained
+    path: agents/remote_a2a/<agent>/
+    files:
+      agent.py: >
+        The agent, spelled out: Gemini model, its instructions (find run_id=<ID>, call
+        your tool once, reply with its summary), and its MCP tool connection, which
+        starts "python -m agents.remote_a2a.<agent>.tool" inside the same container.
+      tool.py: >
+        The actual work, no AI. Checks its inputs exist (otherwise replies "Cannot run
+        yet, needs ..."), runs engine/, writes its result file to the run-store, returns
+        a one-line summary. Run as "python -m ...tool" it is the agent's own MCP server.
+      main.py: >
+        The A2A server. Loads agent_card.json, fills in the live URL (PUBLIC_URL on
+        Cloud Run), serves the card at /.well-known/agent-card.json and A2A requests.
+      agent_card.json: the agent's public description (name, skills, provider)
+    used_only_by_the_orchestrator_and_ui:
+      agents/common.py: >
+        The fleet registry. Agent names, local ports, NEEDS / PRODUCES, and stages(),
+        which turns NEEDS into run stages. The agents themselves do not import it.
+
+  other_folders:
+    engine/: deterministic maths (intake, forecast, supply, cost, narrative, workbook)
+    shared/run_store.py: run files on local disk or GCS, keyed by run_id; also what exists and when it was written
+    shared/reports.py: summary panel, analyst context, workbook assembly (+ expiry write-off pricing)
+    ui/static/: the page (index.html, app.js, styles.css)
+    serve.py: container entry point; reads SERVICE_ROLE and starts that part (unset = everything in one process)
+
+code_flow:
+  container_start: |
+    Cloud Run starts the image  ─►  python serve.py
+      SERVICE_ROLE=data-steward  ─► imports agents/remote_a2a/data_steward/main.py
+           main.py  ─► loads agent_card.json, builds the A2A app around root_agent
+           agent.py ─► root_agent = LlmAgent(model, instructions, MCPToolset → its tool.py)
+      SERVICE_ROLE=orchestrator  ─► imports ui/app.py (UI + API)
+      SERVICE_ROLE=mcp           ─► mcp_server/server.py (optional tools server)
+      (no SERVICE_ROLE)          ─► all four agents on localhost:8101-8104 + UI on :8080
+
+  full_run: |   # "Run consolidation"  →  POST /consolidate_stream
+    1. ui/app.py saves the sheets + product master to the bucket under a new run_id
+    2. agents/orchestrator/agent.py builds the plan from NEEDS (agents/common.stages):
+         SequentialAgent[ data_steward, forecaster, ParallelAgent[stock_planner, cost] ]
+    3. each step is a RemoteA2aAgent: it fetches the agent's card, then sends
+         "run_id=<ID> Run your step…" over A2A to that agent's service
+    4. in the agent's container: Gemini reads the message → calls its tool over MCP →
+         tool.py checks inputs → engine/ computes → writes <result>.json → returns summary
+    5. the reply comes back over A2A; ui/app.py streams progress lines to the page
+    6. when all four are done: shared/reports.assemble_workbook builds the Excel file,
+         prices the expiry write-off, Gemini writes the narrative → saved to the bucket
+
+  one_agent: |  # "Run" on an agent row  →  POST /agent_run_stream {"agents": ["forecaster"]}
+    1. (if the attached files are new) POST /upload stores them under a new run_id
+    2. ui/app.py checks the agent's inputs exist (/run_status); if not: "needs X first"
+    3. it calls that agent DIRECTLY over A2A (a single RemoteA2aAgent, no orchestrator)
+    4. agents that use its result are now "out of date"; nothing else re-runs
+    5. if every result is present and up to date, the workbook + summary rebuild
+
+  selected_agents: |  # sidebar "Choose agents" → "Run selected"  →  same endpoint, a list
+    one ticked     → called directly (as above)
+    several ticked → the orchestrator runs just those, by dependency (parallel where possible);
+                     unticked agents keep their earlier results
+    a selection whose inputs are missing (e.g. Cost without Forecaster on a new run) is refused
+
+  run_status: |  # GET /run_status?run_id=…  (drives the agent rows and the sidebar)
+    per agent: done? out of date? (an input it uses was written after it) ready to run?
+    workbook:  none | fresh | stale
+
+  chat: |  # Planning assistant → POST /ask_stream
+    Analyst agent (agents/analyst) in the orchestrator service → its 2 tools read the
+    run's results (shared/reports) → Gemini answers using those numbers
+
+# ═════════════════════════════════════════════════════════════════════════════
+# PART 2 — DEPLOYMENT
+# ═════════════════════════════════════════════════════════════════════════════
+
 steps:
+
+  # ── one-time setup ──────────────────────────────────────────────────────────
 
   - step: 1
     name: Install tools and sign in
-    who: anyone deploying by hand (options B/C) or setting up GCP (steps 2-4)
     run: |
       gcloud --version                      # Google Cloud SDK; install from cloud.google.com/sdk
       gcloud auth login
@@ -59,209 +181,211 @@ steps:
       gcloud auth list                      # check the active account is yours
     expect: gcloud prints your account and "Updated property [core/project]".
     notes:
-      - You need Owner or an equivalent set of roles on qi-ai-sbx for steps 2-3. If you do not
-        have it, send steps 2-4 to the platform team.
+      - Cloud Shell is already signed in and has gcloud, git and bash.
+      - >
+        Sign-ins expire. If a command says "Reauthentication failed", run
+        gcloud auth login again.
 
   - step: 2
     name: Enable APIs and create the Artifact Registry repo
     run: |
       gcloud services enable run.googleapis.com cloudbuild.googleapis.com \
         artifactregistry.googleapis.com aiplatform.googleapis.com \
-        storage.googleapis.com iamcredentials.googleapis.com --project qi-ai-sbx
-
-      # Skip if it already exists (describe succeeds).
+        storage.googleapis.com --project qi-ai-sbx
       gcloud artifacts repositories describe qi-ai-cloudrun --location us-central1 --project qi-ai-sbx \
         || gcloud artifacts repositories create qi-ai-cloudrun --repository-format=docker \
              --location us-central1 --project qi-ai-sbx
     expect: The APIs are enabled and the repo shows in Artifact Registry > Repositories.
+    notes:
+      - deploy/deploy_multi.sh also does this, so you can skip it if you use that script.
 
   - step: 3
     name: Create the runtime service account (what the app runs as)
     run: |
       gcloud iam service-accounts create sop-forecast-run --project qi-ai-sbx \
         --display-name "SupplyIQ Cloud Run runtime"          # skip if it already exists
-
-      # Call Gemini on Vertex AI.
       gcloud projects add-iam-policy-binding qi-ai-sbx \
         --member "serviceAccount:sop-forecast-run@qi-ai-sbx.iam.gserviceaccount.com" \
-        --role roles/aiplatform.user
+        --role roles/aiplatform.user                          # call Gemini on Vertex AI
     expect: The account is listed in IAM & Admin > Service Accounts with Vertex AI User.
     notes:
-      - Option C (six services) also needs the account to read and write the GCS run-store;
-        deploy/deploy_multi.sh creates the bucket and grants roles/storage.objectAdmin itself.
+      - >
+        deploy/deploy_multi.sh creates the run-store bucket and grants this account
+        roles/storage.objectAdmin on it.
 
   - step: 4
-    name: Connect GitHub Actions to GCP (CI/CD only, option A)
-    why: >
-      The workflow signs in with Workload Identity Federation: GitHub proves who it is with an
-      OIDC token and impersonates the deployer service account. No JSON key is stored in GitHub.
-    substeps:
-      - name: 4a. Give the deployer service account permission to deploy into qi-ai-sbx
-        run: |
-          DEPLOYER=sa-cicd-deployer@qi-platform-iac-prd.iam.gserviceaccount.com
-          for role in roles/run.admin roles/artifactregistry.writer; do
-            gcloud projects add-iam-policy-binding qi-ai-sbx \
-              --member "serviceAccount:${DEPLOYER}" --role "$role"
-          done
-          # Let it deploy services that run as the runtime service account.
-          gcloud iam service-accounts add-iam-policy-binding \
-            sop-forecast-run@qi-ai-sbx.iam.gserviceaccount.com --project qi-ai-sbx \
-            --member "serviceAccount:${DEPLOYER}" --role roles/iam.serviceAccountUser
-        notes:
-          - The deployer account and its Workload Identity pool live in qi-platform-iac-prd,
-            which the platform team manages. If this GitHub repository is not yet allowed to
-            use that pool, ask them to add it.
-      - name: 4b. Add the repository secret
-        where: GitHub > the repo > Settings > Secrets and variables > Actions > Secrets
-        set:
-          GCP_WORKLOAD_IDENTITY_PROVIDER: >
-            Full provider name, for example
-            projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL>/providers/<PROVIDER>
-            (get the value from the platform team).
-      - name: 4c. (Optional) Add repository variables
-        where: GitHub > the repo > Settings > Secrets and variables > Actions > Variables
-        set:
-          GEMINI_MODEL: Gemini model for the deployed app. Default gemini-2.5-flash.
-    expect: The secret shows under Repository secrets.
+    name: Get the code
+    run: |
+      git clone https://github.com/ayantikanan/supplyiq.git   # first time
+      cd supplyiq
+    notes:
+      - Later releases, in bash, run "cd supplyiq && git pull". In PowerShell, run "cd supplyiq; git pull".
 
-# ─────────────────────────────────────────────────────────────────────────────
-# EVERY RELEASE
-# ─────────────────────────────────────────────────────────────────────────────
+  # ── every release ───────────────────────────────────────────────────────────
 
   - step: 5
-    name: Test locally before you deploy
+    name: (Optional) run it locally first
     run: |
       gcloud auth application-default login      # lets local code call Gemini as you
       python -m venv .venv
-      source .venv/bin/activate                  # Windows PowerShell: .venv\Scripts\Activate.ps1
+      source .venv/bin/activate                  # PowerShell: .venv\Scripts\Activate.ps1
       pip install -r requirements.txt
       python serve.py
     expect: >
-      "A2A agent 'data-steward' -> http://127.0.0.1:8101" (and three more), then
-      "UI + orchestrator -> http://localhost:8080". Open http://localhost:8080, upload
-      data/input/region_*.xlsx and click Run consolidation.
+      Four "A2A agent ... -> http://127.0.0.1:810x" lines, then "UI + orchestrator ->
+      http://localhost:8080". Open it, attach data/input/region_*.xlsx, click Run consolidation.
+    notes:
+      - Ports 8101-8104 must be free; stop any older copy of serve.py first.
+      - To run one agent by itself, use "uvicorn agents.remote_a2a.forecaster.main:app --port 8102".
 
   - step: 6
     name: Deploy
     choose_one:
 
-      - option: A — CI/CD (recommended)
+      - option: A — Cloud Shell (recommended)
+        where: console.cloud.google.com → project qi-ai-sbx → the ">_" icon (top right)
         run: |
-          git checkout main
-          git pull
-          git merge <your-branch>          # or merge a pull request on GitHub
-          git push origin main
-        triggers: >
-          A push to main that touches deploy/, agents/, engine/, mcp_server/, shared/, ui/,
-          serve.py, requirements.txt, .dockerignore or the workflow file itself.
-          To deploy without a code change: GitHub > Actions > "SOP ADK Fleet — Cloud Run" > Run workflow.
-        what_the_workflow_does:
-          - Checks out the code.
-          - Signs in to GCP as the deployer service account (step 4).
-          - Builds deploy/Dockerfile and pushes it tagged with the commit SHA and "latest".
-          - Deploys Cloud Run service adk-sop from the SHA-tagged image (2 CPU, 2Gi, 0-2 instances,
-            300s timeout, public via --no-invoker-iam-check).
-          - Writes the service URL to the run summary.
-        expect: >
-          A green run in the Actions tab; the run summary shows
-          "ADK + A2A UI (public): https://adk-sop-...run.app".
-        notes:
-          - The workflow sets env vars with --set-env-vars, which replaces ALL of them on each
-            deploy. Anything you change by hand in the Cloud Run console is lost on the next
-            deploy; change the workflow instead.
-          - Only one deploy runs at a time (concurrency group adk-sop-cloudrun); later pushes queue.
-
-      - option: B — Manual, one service
-        run: |
-          bash deploy/deploy_single.sh
-          # override defaults if needed:
-          # PROJECT=my-proj REGION=us-central1 SERVICE=adk-sop SA=me@my-proj.iam.gserviceaccount.com bash deploy/deploy_single.sh
-        expect: Cloud Build builds the image, Cloud Run deploys adk-sop, and the script prints the URL.
-
-      - option: C — Manual, six services
-        run: |
+          cd ~/supplyiq && git pull
           bash deploy/deploy_multi.sh
-          # overrides: PROJECT, REGION, SA, BUCKET (default <project>-adk-sop-runs), MODEL
         expect: >
-          [0/6] ... [6/6] done, then the URLs of adk-mcp-tools, the four agents and the UI
-          (adk-orchestrator). Each agent is deployed twice on purpose: the second deploy
-          gives it its own PUBLIC_URL so its A2A agent card points at itself.
+          [0/6] ... [6/6] done, then the URLs of every service. "UI (open)" is the app.
+          About 10-15 minutes. Each agent is deployed twice on purpose; the second time
+          it gets its own PUBLIC_URL so its agent card points at itself.
+
+      - option: B — Your laptop, Windows PowerShell
+        run: |
+          cd "C:\Users\<you>\...\supplyiq"          # your local copy of the repo
+          git pull
+          gcloud auth login
+          & "$env:LOCALAPPDATA\Programs\Git\bin\bash.exe" deploy/deploy_multi.sh
+        notes:
+          - >
+            Use Git Bash's bash.exe as shown. Plain "bash" in PowerShell may start WSL,
+            where gcloud is not signed in. On macOS or Linux, just run
+            "bash deploy/deploy_multi.sh".
+          - >
+            Start it ONCE. Two copies at the same time deploy the same services twice and
+            collide ([retry ...] lines). If you started two, press Ctrl+C in the second window.
+
+      - option: C — UI only (after changing only ui/, agents/orchestrator/, agents/analyst/ or shared/)
+        run: |
+          bash deploy/deploy_ui.sh
+          # PowerShell:  & "$env:LOCALAPPDATA\Programs\Git\bin\bash.exe" deploy/deploy_ui.sh
+        expect: >
+          Builds the image and redeploys adk-orchestrator only (about 3-4 minutes); its
+          settings and the agent URLs are kept. Changes to an agent folder or engine/ need
+          option A or B, because the agents run that code.
+
+    when_to_redeploy_what:
+      ui_or_orchestrator_or_chat_only: option C
+      any_agent_folder_or_engine_or_requirements: option A or B (all services)
+      not_sure: option A or B
 
   - step: 7
     name: Check the deployment
     run: |
-      URL=$(gcloud run services describe adk-sop --region us-central1 --project qi-ai-sbx \
-            --format='value(status.url)')        # option C: use adk-orchestrator
+      URL=$(gcloud run services describe adk-orchestrator --region us-central1 --project qi-ai-sbx \
+            --format='value(status.url)')
       echo "$URL"
-      curl -s -o /dev/null -w "%{http_code}\n" "$URL"          # expect 200
+      curl -s "$URL/agents"                           # every agent "online": true
+      curl -s "$(gcloud run services describe adk-cost --region us-central1 \
+        --format='value(status.url)')/.well-known/agent-card.json"   # one agent's card
     ui:
-      - Open the URL (Ctrl+F5 to skip the browser cache).
-      - The header should say "All agents online".
-      - Upload the regional sheets, click Run consolidation, then Download workbook.
-      - Ask the Analyst a question, e.g. "Which drugs are at risk of running out?"
-    option_c_extra: |
-      curl -s "$(gcloud run services describe adk-data-steward --region us-central1 \
-        --format='value(status.url)')/.well-known/agent-card.json"   # agent card JSON
-    expect: The page loads, the run finishes and the workbook downloads.
+      - Open the URL and press Ctrl+F5 (skips the browser cache).
+      - >
+        Click Agents in the sidebar and check "5 of 5 agents online". An agent that was
+        idle can take 10-20 seconds to wake up; click Refresh.
+      - >
+        Attach the regional sheets (+ product master) and click Run consolidation. Stock
+        Planner and Cost show "parallel" and run together, then the Workbook.
+      - Click Run on the Forecaster row. Stock Planner, Cost and Workbook turn "out of date".
+      - In the sidebar tick Stock Planner and Cost, click Run selected (2). Both run and the workbook rebuilds.
+      - Download the workbook and ask the Planning assistant a question.
+    expect: All of the above work without errors.
 
-# ─────────────────────────────────────────────────────────────────────────────
-# OPERATING IT
-# ─────────────────────────────────────────────────────────────────────────────
+  - step: 8
+    name: Push your changes (if you changed code)
+    run: |
+      git add -A
+      git commit -m "Describe the change"
+      git push
+    notes:
+      - >
+        GitHub Actions (.github/workflows/deployment-cicd.yaml) cannot deploy from this
+        repo yet. The repo is not on the GCP Workload Identity allow-list, so those runs
+        fail at "Authenticate to Google Cloud". Deploy with step 6 instead.
+
+# ═════════════════════════════════════════════════════════════════════════════
+# PART 3 — USING AND OPERATING IT
+# ═════════════════════════════════════════════════════════════════════════════
+
+using_the_app:
+  run_everything: Run consolidation. The orchestrator runs all four by dependency.
+  run_some: Sidebar "Choose agents". Tick agents and click Run selected; the sidebar says what a selection still needs.
+  run_one: The Run button on an agent's row. It calls only that agent, directly over A2A.
+  agent_states:
+    done: its result exists and is current
+    out_of_date: an agent it depends on ran again after it; run it to update
+    ready: its inputs exist; it can run
+    needs_x_first: an input is missing; its Run button is disabled
+  workbook: Rebuilds by itself once all four results exist and are current. Download workbook gets the latest.
 
 logs: |
-  gcloud run services logs read adk-sop --region us-central1 --project qi-ai-sbx --limit 100
-  # option C, MCP tool calls:
-  gcloud logging read 'resource.labels.service_name="adk-mcp-tools" AND textPayload:"CallToolRequest"' --limit 5
+  gcloud run services logs read adk-orchestrator --region us-central1 --project qi-ai-sbx --limit 100
+  gcloud run services logs read adk-cost         --region us-central1 --project qi-ai-sbx --limit 50
 
 rollback:
   description: Every deploy is a new revision. Send all traffic back to the last good one.
   run: |
-    gcloud run revisions list --service adk-sop --region us-central1 --project qi-ai-sbx
-    gcloud run services update-traffic adk-sop --region us-central1 --project qi-ai-sbx \
+    gcloud run revisions list --service adk-orchestrator --region us-central1 --project qi-ai-sbx
+    gcloud run services update-traffic adk-orchestrator --region us-central1 --project qi-ai-sbx \
       --to-revisions <GOOD_REVISION_NAME>=100
   notes:
-    - Revert the bad commit on main as well, or the next push deploys it again.
+    - Do the same for an agent service if its change was the problem.
 
 change_settings:
-  model: Set the GEMINI_MODEL repo variable (A), or MODEL=... (C), then redeploy.
-  memory_cpu_instances: Edit the gcloud run deploy flags in the workflow / script, then redeploy.
-  new_env_var: >
-    Add it to env_vars in .github/workflows/deployment-cicd.yaml (separated by "|"),
-    and to --set-env-vars in the scripts if you use them.
+  model: MODEL=gemini-2.5-pro bash deploy/deploy_multi.sh   (sets ADK_MODEL on every service)
+  memory_cpu_instances: edit the COMMON=(...) flags in deploy/deploy_multi.sh, then redeploy
+  keep_agents_warm: >
+    Add --min-instances 1 to the COMMON flags to avoid the 10-20 s wake-up before demos
+    (costs a little every hour, even when idle).
+  add_an_agent: >
+    Copy an agent folder and change its agent.py (name, instructions, tool), tool.py (the
+    work), agent_card.json and main.py (port). Add its row to agents/common.py (ROLES,
+    A2A_PORTS, PRODUCES, NEEDS, PIPELINE_ORDER), to deploy/deploy_multi.sh, and to the
+    STEPS list and sidebar picker in ui/static/.
 
 troubleshooting:
-  - symptom: "Workflow fails at 'Authenticate to Google Cloud'"
-    fix: >
-      GCP_WORKLOAD_IDENTITY_PROVIDER is missing or wrong, or this repo is not allowed in the
-      Workload Identity pool (step 4).
-  - symptom: "Permission 'iam.serviceaccounts.actAs' denied"
-    fix: The deployer lacks roles/iam.serviceAccountUser on sop-forecast-run (step 4a).
-  - symptom: "denied: Permission 'artifactregistry.repositories.uploadArtifacts'"
-    fix: The deployer lacks roles/artifactregistry.writer, or the repo is missing in us-central1 (step 2).
-  - symptom: "UI loads but runs fail with 403 / PERMISSION_DENIED from Vertex AI"
-    fix: The runtime account lacks roles/aiplatform.user, or aiplatform.googleapis.com is off (steps 2-3).
-  - symptom: "Model not found"
-    fix: The model is not available in us-central1; set GEMINI_MODEL to one that is.
-  - symptom: "Push to main did not start a deploy"
-    fix: The commit changed none of the watched paths; use Run workflow in the Actions tab.
-  - symptom: "Some agents offline (option C)"
-    fix: >
-      Check that agent's logs. Re-run deploy/deploy_multi.sh; it is safe to run again and
-      rewires every URL.
-  - symptom: "Container failed to start and listen on PORT=8080"
-    fix: Read the revision's logs; usually an import error from a missing package in requirements.txt.
+  - symptom: 'PowerShell says "The token && is not a valid statement separator"'
+    fix: 'You ran a Cloud Shell command in PowerShell. Use ";" instead of "&&", or use Cloud Shell (step 6A / 6B).'
+  - symptom: 'Reauthentication failed. cannot prompt during non-interactive execution'
+    fix: 'Your gcloud sign-in expired. Run gcloud auth login, then run the script again.'
+  - symptom: '"[retry n/5] deploy ..." lines, or two builds running at once'
+    fix: 'The script is running twice. Stop the second copy (Ctrl+C in that window).'
+  - symptom: 'The Agents panel shows an agent Offline right after opening'
+    fix: 'It was asleep (scaled to zero). Wait 10-20 s and click Refresh.'
+  - symptom: '"Forecaster needs Data Steward first", or a Run button is disabled'
+    fix: 'Expected. Run the agent it needs first, or tick both in the sidebar.'
+  - symptom: 'Agent rows show "Out of date"'
+    fix: 'An earlier agent ran again. Run the out-of-date agents, or Run consolidation.'
+  - symptom: 'The UI loads but runs fail with 403 / PERMISSION_DENIED from Vertex AI'
+    fix: 'The runtime account lacks roles/aiplatform.user, or aiplatform.googleapis.com is off (steps 2-3).'
+  - symptom: 'Container failed to start and listen on PORT=8080'
+    fix: 'Read that service''s logs; usually an import error or a package missing from requirements.txt.'
+  - symptom: 'The page looks unchanged after a deploy'
+    fix: 'Press Ctrl+F5, or open it in a private window.'
 
 teardown:
   description: Delete what was deployed (the image repo and service accounts are shared; leave them).
   run: |
-    gcloud run services delete adk-sop --region us-central1 --project qi-ai-sbx
-    # option C:
     for s in adk-orchestrator adk-data-steward adk-forecaster adk-stock-planner adk-cost adk-mcp-tools; do
       gcloud run services delete "$s" --region us-central1 --project qi-ai-sbx --quiet
     done
     gcloud storage rm -r gs://qi-ai-sbx-adk-sop-runs
 
 security_notes:
-  - Every service is public (--no-invoker-iam-check) for the demo. Before production, require
-    Cloud Run IAM between services (ID tokens), add sign-in to the UI, and add Model Armor.
-  - No secrets are needed: Gemini is reached as the runtime service account.
+  - >
+    Every service is public (--no-invoker-iam-check) for the demo. Before production,
+    require Cloud Run IAM between services (ID tokens), add sign-in to the UI, and add
+    Model Armor.
+  - No secrets are needed. Gemini is reached as the runtime service account.

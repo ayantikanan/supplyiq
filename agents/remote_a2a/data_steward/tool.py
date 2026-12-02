@@ -1,7 +1,7 @@
 """MCP tool for the Data Steward agent: intake_sheets.
 
-Served over MCP by the Data Steward's own MCP server (mcp_server/server.py,
-started inside its container). Needs: the run's uploaded sheets.
+Served over MCP by this agent's own MCP server: `python -m agents.remote_a2a.data_steward.tool`
+(started by agent.py inside the agent's container). Needs: the run's uploaded sheets.
 Produces: intake.json."""
 from __future__ import annotations
 
@@ -28,3 +28,13 @@ def intake_sheets(run_id: str) -> str:
     return (f"Intake done: {len(res.files_loaded)} sheet(s), {n_regions} region(s), "
             f"{len(res.data)} rows; cost reference for "
             f"{0 if res.cost_reference.empty else len(res.cost_reference)} SKU(s).")
+
+
+if __name__ == "__main__":
+    # This agent's own MCP server (stdio), started by agent.py inside the same
+    # container. It serves only this agent's tool.
+    from mcp.server.fastmcp import FastMCP
+
+    server = FastMCP("data_steward-tools")
+    server.tool()(intake_sheets)
+    server.run()

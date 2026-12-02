@@ -1,6 +1,7 @@
 """MCP tool for the Cost agent: cost_plan.
 
-Served over MCP by the Cost agent's own MCP server (started inside its container).
+Served over MCP by this agent's own MCP server: `python -m agents.remote_a2a.cost.tool`
+(started by agent.py inside the agent's container).
 Needs: intake.json (Data Steward) + forecast.json (Forecaster). Produces: cost.json
 (drug cost + freight = landed cost, margins, in US dollars). It does not need the
 Stock Planner, so the two run in parallel; the expiry write-off, which needs both,
@@ -32,3 +33,13 @@ def cost_plan(run_id: str) -> str:
         "notes": co.notes,
     })
     return "Cost done: " + (co.notes[0] if co.notes else "costed plan.")
+
+
+if __name__ == "__main__":
+    # This agent's own MCP server (stdio), started by agent.py inside the same
+    # container. It serves only this agent's tool.
+    from mcp.server.fastmcp import FastMCP
+
+    server = FastMCP("cost-tools")
+    server.tool()(cost_plan)
+    server.run()

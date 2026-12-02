@@ -1,7 +1,7 @@
 """MCP tool for the Stock Planner agent: supply_risk.
 
-Served over MCP by the Stock Planner's own MCP server (started inside its
-container). Needs: forecast.json (Forecaster) + the product master.
+Served over MCP by this agent's own MCP server: `python -m agents.remote_a2a.stock_planner.tool`
+(started by agent.py inside the agent's container). Needs: forecast.json (Forecaster) + the product master.
 Produces: supply.json. Runs in parallel with the Cost agent."""
 from __future__ import annotations
 
@@ -24,3 +24,13 @@ def supply_risk(run_id: str) -> str:
     })
     high = int((sp.risk["Risk_Level"] == "High").sum()) if not sp.risk.empty else 0
     return f"Supply done: {0 if sp.risk.empty else len(sp.risk)} SKUs assessed, {high} high-risk."
+
+
+if __name__ == "__main__":
+    # This agent's own MCP server (stdio), started by agent.py inside the same
+    # container. It serves only this agent's tool.
+    from mcp.server.fastmcp import FastMCP
+
+    server = FastMCP("stock_planner-tools")
+    server.tool()(supply_risk)
+    server.run()

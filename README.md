@@ -43,9 +43,9 @@ Browser ──► UI service (ui/ + agents/orchestrator + agents/analyst)
 ```
 sop_forecast_adk/
 ├── agents/                         ADK agents — each folder is self-contained
-│   ├── common.py                   Gemini/Vertex setup, role registry, MCP toolset, A2A server factory
+│   ├── common.py                   fleet registry for the orchestrator + UI: names, ports, NEEDS/PRODUCES
 │   ├── orchestrator/
-│   │   ├── agent.py                root_agent = SequentialAgent of RemoteA2aAgent (fixed order)
+│   │   ├── agent.py                builds stages from NEEDS: SequentialAgent / ParallelAgent of RemoteA2aAgent
 │   │   ├── main.py                 orchestrator service = the UI/API app
 │   │   └── agent_card.json         its A2A agent card (served at /.well-known/agent-card.json)
 │   ├── analyst/
@@ -53,10 +53,10 @@ sop_forecast_adk/
 │   │   └── tools.py                its 2 function tools (plan data, demand vs supply)
 │   └── remote_a2a/                 one self-contained package per remote agent
 │       ├── data_steward/
-│       │   ├── agent.py            root_agent (Gemini LlmAgent + MCPToolset)
-│       │   ├── main.py             A2A server (to_a2a)
+│       │   ├── agent.py            the agent, spelled out: model, instructions, its MCP tool connection
+│       │   ├── main.py             its A2A server (to_a2a + its agent card)
 │       │   ├── agent_card.json     A2A agent card: name, skills, provider
-│       │   └── tool.py             its MCP tool: intake_sheets
+│       │   └── tool.py             its tool intake_sheets (the work); `python -m …tool` = its own MCP server
 │       ├── forecaster/             same 4 files — tool: forecast_consensus
 │       ├── stock_planner/          same 4 files — tool: supply_risk
 │       └── cost/                   same 4 files — tool: cost_plan
@@ -90,9 +90,9 @@ sop_forecast_adk/
 | Piece | What it is | Talks to |
 |---|---|---|
 | **Orchestrator** (`agents/orchestrator`) | Builds an ADK `SequentialAgent` of stages from the agents' dependencies; a stage with several agents is a `ParallelAgent` | the agents, over **A2A** |
-| **Remote A2A agents** (`agents/remote_a2a/*`) | Gemini `LlmAgent`s, each its own Cloud Run service with a public agent card; each starts its own MCP tool server (stdio) serving only its `tool.py`, which checks its inputs exist before running | their own tool, over **MCP** |
+| **Remote A2A agents** (`agents/remote_a2a/*`) | Gemini `LlmAgent`s, each its own Cloud Run service with a public agent card; each folder is self-contained: `agent.py` (model, instructions, tool connection), `tool.py` (the work; also runs as the agent's own MCP server over stdio), `main.py` (A2A server), `agent_card.json` | their own tool, over **MCP** |
 | **Analyst** (`agents/analyst`) | Gemini `LlmAgent` chatbot with 2 tools (plan data, demand vs supply) | `shared/reports` (in-process tools) |
-| **MCP tools server** (`mcp_server`) | FastMCP. Started by each agent over stdio with `MCP_TOOLS=<its tool>`; also deployable as `adk-mcp-tools` (Streamable HTTP, all four tools) for other MCP clients | `engine/` + GCS |
+| **MCP tools server** (`mcp_server`) | FastMCP with all four tools, deployable as `adk-mcp-tools` (Streamable HTTP) for other MCP clients. The agents don't use it: each runs its own `tool.py` as its MCP server | `engine/` + GCS |
 | **engine/** | Deterministic maths: consolidation, forecast, supply, cost, workbook | — |
 
 Gemini decides *which* tool to call and writes narratives/answers; every number is
@@ -125,8 +125,6 @@ python serve.py          # agents on :8101-8104 (A2A), MCP over stdio, UI on :80
 | Env var | Meaning |
 |---|---|
 | `SERVICE_ROLE` | which service this container runs (unset = all-in-one) |
-| `MCP_MODE` | `local` (default): each agent runs its own MCP tool server; `shared`: use the server at `MCP_URL` |
-| `MCP_URL` | shared MCP tools server base URL (only with `MCP_MODE=shared`) |
 | `RUN_STORE` | `gs://bucket` (multi-service) or a local path |
 | `PUBLIC_URL` | an agent's own URL, advertised in its A2A agent card |
 | `DATA_STEWARD_URL` … `COST_URL` | where the orchestrator finds each agent |

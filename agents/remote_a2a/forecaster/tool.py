@@ -1,6 +1,7 @@
 """MCP tool for the Forecaster agent: forecast_consensus.
 
-Served over MCP by the Forecaster's own MCP server (started inside its container).
+Served over MCP by this agent's own MCP server: `python -m agents.remote_a2a.forecaster.tool`
+(started by agent.py inside the agent's container).
 Needs: intake.json (Data Steward). Produces: forecast.json (consensus plan +
 forecast value added)."""
 from __future__ import annotations
@@ -27,3 +28,13 @@ def forecast_consensus(run_id: str) -> str:
     skus = fc.consensus["SKU"].nunique() if not fc.consensus.empty else 0
     units = int(fc.consensus["Consensus_Units"].sum()) if not fc.consensus.empty else 0
     return f"Forecast done: {skus} SKUs, {units:,} consensus units."
+
+
+if __name__ == "__main__":
+    # This agent's own MCP server (stdio), started by agent.py inside the same
+    # container. It serves only this agent's tool.
+    from mcp.server.fastmcp import FastMCP
+
+    server = FastMCP("forecaster-tools")
+    server.tool()(forecast_consensus)
+    server.run()

@@ -1,17 +1,16 @@
 """MCP server exposing the deterministic S&OP tools.
 
-Two transports:
-  * stdio (default for the agents): each agent starts its own copy inside its
-    own container,  MCP_TOOLS=<its tool> python -m mcp_server.server , so it
-    serves only that agent's tool and no agent depends on a shared tools service.
-  * Streamable HTTP: served as its own Cloud Run service (SERVICE_ROLE=mcp) with
-    all four tools, for other MCP clients (or agents with MCP_MODE=shared).
+All four tools in one MCP server, for other MCP clients (e.g. another team's
+agent, or Claude). Deployed as the optional Cloud Run service adk-mcp-tools
+(SERVICE_ROLE=mcp, Streamable HTTP at /mcp), or run over stdio with
+python -m mcp_server.server .
+
+The SupplyIQ agents do not use this server: each one runs its own tool server
+(python -m agents.remote_a2a.<agent>.tool) inside its own container.
 
 The tools operate on the shared run-store keyed by run_id (GCS in the cloud).
 """
 from __future__ import annotations
-
-import os
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
@@ -55,12 +54,8 @@ def cost_plan(run_id: str) -> str:
     return cost_tool.cost_plan(run_id)
 
 
-TOOLS = {f.__name__: f for f in (intake_sheets, forecast_consensus, supply_risk, cost_plan)}
-# MCP_TOOLS="cost_plan" (comma-separated) serves only those tools; unset = all.
-_only = {t.strip() for t in os.environ.get("MCP_TOOLS", "").split(",") if t.strip()}
-for _name, _fn in TOOLS.items():
-    if not _only or _name in _only:
-        mcp.tool(name=_name)(_fn)
+for _fn in (intake_sheets, forecast_consensus, supply_risk, cost_plan):
+    mcp.tool()(_fn)
 
 
 def http_app():
