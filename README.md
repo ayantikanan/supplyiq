@@ -25,7 +25,11 @@ Browser ──► UI service (ui/ + agents/orchestrator + agents/analyst)
 - **All at once.** *Run consolidation* hands the run to the orchestrator. It reads each
   agent's declared inputs (`NEEDS` in `agents/common.py`) and runs the agents in stages;
   agents in the same stage (Stock Planner and Cost) run in parallel.
-- **One at a time.** Each agent row in the UI has its own *Run* button. It calls only
+- **The ones you choose.** Tick agents under *Choose agents* in the sidebar and click
+  *Run selected*. One ticked agent is called directly over A2A (no orchestrator);
+  several go to the orchestrator, which runs just those by dependency. The sidebar
+  says what a selection still needs (e.g. "Cost needs Forecaster") before you run it.
+- **One at a time.** Each agent row in the UI also has its own *Run* button. It calls only
   that agent, directly over A2A. An agent can run once the results it needs exist
   (Forecaster needs Data Steward; Stock Planner needs Forecaster; Cost needs Data
   Steward and Forecaster). When an earlier agent runs again, the agents that use its

@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="static/styles.css?v=11">
+<link rel="stylesheet" href="static/styles.css?v=12">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -37,6 +37,15 @@
     <a href="#" id="navassist"><svg><use href="#i-chat"/></svg>Planning assistant</a>
     <a href="#" id="agentslink"><svg><use href="#i-network"/></svg>Agents</a>
   </nav>
+  <div class="navlabel">Choose agents</div>
+  <div class="agpick" id="agpick">
+    <label class="pick"><input type="checkbox" value="data_steward" checked><span class="box"></span><span class="pn">Data Steward</span></label>
+    <label class="pick"><input type="checkbox" value="forecaster" checked><span class="box"></span><span class="pn">Forecaster</span></label>
+    <label class="pick"><input type="checkbox" value="stock_planner" checked><span class="box"></span><span class="pn">Stock Planner</span></label>
+    <label class="pick"><input type="checkbox" value="cost" checked><span class="box"></span><span class="pn">Cost</span></label>
+    <button class="runsel" id="runsel" type="button" disabled><svg><use href="#i-play"/></svg>Run selected<span id="runseln"></span></button>
+    <div class="pickhint" id="pickhint">Attach the regional sheets first.</div>
+  </div>
   <div class="navlabel">Actions</div>
   <nav class="nav">
     <a href="#" id="newchat"><svg><use href="#i-plus"/></svg>New consolidation</a>
@@ -145,6 +154,6 @@
   <div class="mbody" id="alist">Loading…</div>
 </div></div>
 
-<script src="static/app.js?v=11"></script>
+<script src="static/app.js?v=12"></script>
 </body>
 </html>

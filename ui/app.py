@@ -386,39 +386,67 @@ async def consolidate_stream(regions: list[UploadFile] = File(...),
     return StreamingResponse(gen(), media_type="application/x-ndjson", headers=_STREAM_HEADERS)
 
 
+def _title(name: str) -> str:
+    return name.replace("_", " ").title()
+
+
 @app.post("/agent_run_stream")
 async def agent_run_stream(payload: dict):
-    """Run ONE agent on its own, called directly over A2A (no orchestrator).
-    Earlier results it needs are read from the run; agents that use its output
-    are not re-run, they show as out of date until you run them. The workbook is
-    rebuilt once every agent's result is present and up to date."""
+    """Run the agents you choose on an existing run.
+
+    {"agent": "forecaster"} or {"agents": ["forecaster"]}: that one agent, called
+    directly over A2A (no orchestrator).
+    {"agents": ["data_steward", "cost", ...]}: the orchestrator runs just those,
+    by dependency (parallel where possible).
+
+    An agent can run when each result it needs is either produced in this same
+    run or already exists. Agents left out keep their earlier results; ones that
+    use a re-run agent's output show as out of date until they run. The workbook
+    is rebuilt once every agent's result is present and up to date."""
     run_id = (payload.get("run_id") or "").strip()
-    key = (payload.get("agent") or "").strip()
-    role = _ROLE_OF.get(key, key)
-    if role not in ROLES:
-        return JSONResponse({"error": f"unknown agent '{key}'"}, status_code=400)
+    keys = payload.get("agents") or ([payload["agent"]] if payload.get("agent") else [])
+    roles = []
+    for k in keys:
+        r = _ROLE_OF.get(str(k).strip(), str(k).strip())
+        if r not in ROLES:
+            return JSONResponse({"error": f"unknown agent '{k}'"}, status_code=400)
+        if r not in roles:
+            roles.append(r)
+    roles = [r for r in PIPELINE_ORDER if r in roles]
+    if not roles:
+        return JSONResponse({"error": "Choose at least one agent."}, status_code=400)
     if not run_id:
         return JSONResponse({"error": "Attach the regional sheets first."}, status_code=400)
     st = await asyncio.to_thread(_run_status, run_id)
-    me = st["agents"][ROLES[role][0]]
-    if not me["ready"]:
-        need = ", ".join(n.replace("_", " ").title() for n in me["missing"]) or "the regional sheets"
-        return JSONResponse({"error": f"{ROLES[role][0].replace('_', ' ').title()} needs {need} first."},
-                            status_code=409)
+    problems = []
+    for r in roles:
+        me = st["agents"][ROLES[r][0]]
+        if not NEEDS[r] and not me["ready"]:
+            problems.append(f"{_title(ROLES[r][0])} needs the regional sheets")
+        lacking = [ROLES[n][0] for n in NEEDS[r]
+                   if n not in roles and not st["agents"][ROLES[n][0]]["done"]]
+        if lacking:
+            problems.append(f"{_title(ROLES[r][0])} needs {', '.join(_title(x) for x in lacking)}"
+                            " (select it too, or run it first)")
+    if problems:
+        return JSONResponse({"error": "; ".join(problems) + "."}, status_code=409)
+    direct = len(roles) == 1
+    label = ", ".join(_title(ROLES[r][0]) for r in roles)
 
     async def gen():
         try:
-            yield _line({"type": "start", "run_id": run_id, "agent": ROLES[role][0]})
-            async for ln in _run_stages(run_id, [role], direct=True):
+            yield _line({"type": "start", "run_id": run_id, "agents": [ROLES[r][0] for r in roles],
+                         "direct": direct})
+            async for ln in _run_stages(run_id, roles, direct=direct):
                 yield ln
             after = await asyncio.to_thread(_run_status, run_id)
             if after["complete"]:
-                async for ln in _finish_workbook(run_id, f" (after running {ROLES[role][0].replace('_', ' ').title()})"):
+                async for ln in _finish_workbook(run_id, f" (after running {label})"):
                     yield ln
             else:
                 todo = [n for n, a in after["agents"].items() if not a["done"] or a["stale"]]
                 yield _line({"type": "done", "run_id": run_id, "workbook": False,
-                             "text": "Run " + ", ".join(t.replace("_", " ").title() for t in todo)
+                             "text": "Run " + ", ".join(_title(t) for t in todo)
                                      + " to update the workbook and summary."})
         except Exception as exc:  # pragma: no cover
             yield _line({"type": "error", "text": f"{type(exc).__name__}: {exc}"})

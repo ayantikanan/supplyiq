@@ -56,6 +56,16 @@ steps:
       fills in on the right.
 
   - step: 4b
+    name: Choose which agents run
+    ui:
+      - In the sidebar under "Choose agents", tick only Stock Planner and Cost
+      - Click "Run selected (2)"
+    expect: >
+      Only those two run, in parallel, reusing the earlier Data Steward and
+      Forecaster results. Ticking an agent whose input is missing (e.g. Cost on a
+      fresh upload without Forecaster) disables the button and says what it needs.
+
+  - step: 4c
     name: Run an agent on its own
     ui:
       - Click "Run" on the Forecaster row

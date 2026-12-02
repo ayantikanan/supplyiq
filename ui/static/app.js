@@ -198,6 +198,8 @@ function applyStatus(st) {
     else rowState(k, 'wait', 'Needs ' + names(s.missing.length ? s.missing : NEEDS[k]) + ' first', false,
                   'Run ' + names(s.missing.length ? s.missing : NEEDS[k]) + ' first');
   }
+  pipe.last = st;
+  markSelection();
   const wb = st ? st.workbook : 'none';
   if (wb === 'fresh') rowState('workbook', 'done', 'Workbook and summary are up to date', false, '');
   else if (wb === 'stale') rowState('workbook', 'stale', 'Out of date: rebuilds when every agent above is up to date', false, '');
@@ -209,7 +211,7 @@ async function refreshStatus() {
   try { const st = await (await fetch('run_status?run_id=' + encodeURIComponent(runId))).json(); applyStatus(st); return st; }
   catch (e) { return null; }
 }
-function onFilesChanged() { if (runId) pipe.filesDirty = true; pipe.text = {}; applyStatus(null); }
+function onFilesChanged() { if (runId) pipe.filesDirty = true; pipe.text = {}; applyStatus(null); updatePick(); }
 
 /* Read one NDJSON stream from a run endpoint into the agent rows. */
 async function streamRun(url, init) {
@@ -226,7 +228,7 @@ async function streamRun(url, init) {
   } catch (e) { err = e.message; }
   return {ok, err, workbook, hint};
 }
-function lockUi(on, pill) { busy = on; $('consolidate').disabled = on; if (pill) setRun('running', pill); }
+function lockUi(on, pill) { busy = on; $('consolidate').disabled = on; if (pill) setRun('running', pill); updatePick(); }
 
 /* Full run: the orchestrator runs every agent by dependency (Stock Planner || Cost). */
 $('consolidate').addEventListener('click', async () => {
@@ -258,29 +260,85 @@ async function ensureRun() {
   runId = (await r.json()).run_id; pipe.filesDirty = false; pipe.text = {};
   $('sumbody').innerHTML = EMPTY; $('summeta').textContent = 'No consolidation yet';
 }
-$('pipeline').addEventListener('click', async e => {
-  const b = e.target.closest('.prun'); if (!b || b.disabled || busy) return;
-  const k = b.dataset.agent;
-  lockUi(true, 'Running ' + NAME[k] + '…'); status('Calling ' + NAME[k] + ' directly over A2A (no orchestrator)…');
+/* Run the chosen agents: one -> called directly over A2A (no orchestrator);
+   several -> the orchestrator runs just those, by dependency. */
+async function runAgents(keys) {
+  if (busy || !keys.length) return;
+  const label = keys.map(k => NAME[k]).join(', ');
+  const one = keys.length === 1;
+  lockUi(true, 'Running ' + (one ? NAME[keys[0]] : keys.length + ' agents') + '…');
+  status(one ? 'Calling ' + label + ' directly over A2A (no orchestrator)…'
+             : 'Orchestrator running ' + label + ' by dependency…');
   let r;
   try {
     await ensureRun(); await refreshStatus();
-    startTimer(NAME[k] + ' · run on its own'); setStep(k, 'running', DESC[k]);
+    startTimer(one ? label + ' · run on its own' : 'Selected agents · ' + label);
+    const first = AGENT_KEYS.filter(k => keys.includes(k) && NEEDS[k].every(n => !keys.includes(n)));
+    first.forEach(k => setStep(k, 'running', DESC[k]));
     r = await streamRun('agent_run_stream', {method: 'POST', headers: {'Content-Type': 'application/json'},
-                                             body: JSON.stringify({run_id: runId, agent: k})});
+                                             body: JSON.stringify({run_id: runId, agents: keys})});
   } catch (err) { r = {ok: false, err: err.message}; }
   stopTimer();
-  const st = await refreshStatus();
+  await refreshStatus();
   lockUi(false);
+  const t = new Date().toLocaleTimeString('en-US', {hour: '2-digit', minute: '2-digit'});
   if (r.ok) {
-    setRun('done', NAME[k] + ' done · ' + new Date().toLocaleTimeString('en-US', {hour: '2-digit', minute: '2-digit'}));
-    if (r.workbook) { status(NAME[k] + ' ran on its own. Every agent is up to date, so the summary and workbook were rebuilt.'); loadSummary(); }
-    else status(NAME[k] + ' ran on its own. ' + (r.hint || ''));
+    setRun('done', (one ? label : keys.length + ' agents') + ' done · ' + t);
+    if (r.workbook) { status(label + ' ran. Every agent is up to date, so the summary and workbook were rebuilt.'); loadSummary(); }
+    else status(label + ' ran. ' + (r.hint || ''));
   } else {
-    setRun('error', NAME[k] + ' failed'); setStep(k, 'error', r.err || 'Failed');
-    status(NAME[k] + ' could not run: ' + (r.err || 'see the agents above') + '.', true);
+    setRun('error', 'Failed');
+    keys.forEach(k => { const el = $('pipeline').querySelector('[data-k="' + k + '"]'); if (el && /running|wait/.test(el.className)) setStep(k, 'error', r.err || 'Failed'); });
+    status('Could not run ' + label + ': ' + (r.err || 'see the agents above') + '.', true);
   }
+}
+$('pipeline').addEventListener('click', e => {
+  const b = e.target.closest('.prun'); if (!b || b.disabled) return;
+  runAgents([b.dataset.agent]);
 });
+
+/* ---------- sidebar: choose which agents run ---------- */
+const PICK_KEY = 'supplyiq.agents';
+const picks = () => [...document.querySelectorAll('#agpick input')];
+const selected = () => picks().filter(i => i.checked).map(i => i.value);
+try {
+  const saved = JSON.parse(localStorage.getItem(PICK_KEY) || 'null');
+  if (Array.isArray(saved)) picks().forEach(i => { i.checked = saved.includes(i.value); });
+} catch (e) {}
+function markSelection() {
+  const sel = selected();
+  AGENT_KEYS.forEach(k => { const el = $('pipeline').querySelector('[data-k="' + k + '"]');
+    if (el) el.classList.toggle('unsel', !sel.includes(k) && !/running/.test(el.className)); });
+}
+/* What would stop the selection from running: needs that are neither selected nor already done. */
+function pickProblems(sel) {
+  const done = k => !!(pipe.last && !pipe.filesDirty && pipe.last.agents[k] && pipe.last.agents[k].done);
+  return sel.flatMap(k => {
+    const lacking = NEEDS[k].filter(n => !sel.includes(n) && !done(n));
+    return lacking.length ? [NAME[k] + ' needs ' + names(lacking)] : [];
+  });
+}
+function updatePick() {
+  const sel = selected(), hint = $('pickhint'), btn = $('runsel');
+  $('runseln').textContent = sel.length ? ' (' + sel.length + ')' : '';
+  const haveInputs = rgFiles.length > 0 || (runId && !pipe.filesDirty);
+  const probs = pickProblems(sel);
+  let msg = '', bad = false;
+  if (!haveInputs) msg = 'Attach the regional sheets first.';
+  else if (!sel.length) msg = 'Tick at least one agent.';
+  else if (probs.length) { msg = probs.join('; ') + ': tick it too, or run it first.'; bad = true; }
+  else if (sel.length === 1) msg = 'Runs ' + NAME[sel[0]] + ' on its own, directly over A2A.';
+  else if (sel.length === AGENT_KEYS.length) msg = 'Runs all four by dependency (Stock Planner and Cost in parallel).';
+  else msg = 'Runs these ' + sel.length + ' by dependency; the others keep their last results.';
+  hint.textContent = msg; hint.classList.toggle('bad', bad);
+  btn.disabled = busy || !haveInputs || !sel.length || probs.length > 0;
+}
+picks().forEach(i => i.addEventListener('change', () => {
+  try { localStorage.setItem(PICK_KEY, JSON.stringify(selected())); } catch (e) {}
+  markSelection(); updatePick();
+}));
+$('runsel').addEventListener('click', () => { if (!$('runsel').disabled) runAgents(selected()); });
+updatePick();
 
 /* ---------- planning assistant ---------- */
 const chat = $('chat'), q = $('q'), send = $('send');
@@ -382,7 +440,7 @@ async function loadSummary() {
 /* ---------- new consolidation ---------- */
 $('newchat').addEventListener('click', e => {
   e.preventDefault(); if (busy) return;
-  runId = null; rgFiles = []; pmFile = null; pipe.filesDirty = false; pipe.text = {}; renderFiles(); renderPm(); clearChat();
+  runId = null; rgFiles = []; pmFile = null; pipe.filesDirty = false; pipe.text = {}; pipe.last = null; renderFiles(); renderPm(); clearChat(); updatePick();
   $('pipeline').hidden = true; $('pipeline').innerHTML = ''; setDownload(false); setRun('idle', 'No run yet');
   $('sumbody').innerHTML = EMPTY; $('summeta').textContent = 'No consolidation yet'; readyText();
   document.querySelectorAll('.nav a').forEach(a => a.classList.remove('active')); $('navcons').classList.add('active');
