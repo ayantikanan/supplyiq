@@ -2,24 +2,26 @@
 
 Everything that defines this agent is in this folder:
     agent.py         the agent: Gemini model, its instructions, its one tool   (this file)
-    tool.py          the tool it calls: forecast_consensus() — the actual work, no AI
+    tool.py          the tool it calls: forecast_consensus() — the actual work, no AI —
+                     and its MCP server (Streamable HTTP, port 9102)
     main.py          serves the agent over A2A (its own Cloud Run service)
     agent_card.json  its public A2A description (name, skills, provider)
 
 How it works: a request arrives over A2A containing `run_id=<ID>`. Gemini reads
-the instructions below and calls the tool forecast_consensus(run_id). The tool reads
+the instructions below and calls the tool forecast_consensus(run_id) over MCP
+(HTTP, http://127.0.0.1:9102/mcp). The tool reads
 intake.json (from the Data Steward) from the shared run-store, does the calculation, writes forecast.json,
 and returns a one-line summary that the agent sends back as its reply.
 """
 from __future__ import annotations
 
 import os
-import sys
 
 from google.adk.agents import LlmAgent
-from google.adk.tools.mcp_tool.mcp_session_manager import StdioConnectionParams
+from google.adk.tools.mcp_tool.mcp_session_manager import StreamableHTTPConnectionParams
 from google.adk.tools.mcp_tool.mcp_toolset import MCPToolset
-from mcp import StdioServerParameters
+
+from . import tool as tool_server
 
 # Gemini runs on Vertex AI as this service's Google Cloud identity (no API key).
 os.environ.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "true")
@@ -40,17 +42,16 @@ INSTRUCTION = (
     "find a run_id, say 'no run_id found'."
 )
 
-# The agent's tool, over MCP. The agent starts its own MCP server inside this
-# container — `python -m agents.remote_a2a.forecaster.tool` — which serves only
-# forecast_consensus. So this agent depends on no other service for its tool.
+# The agent's tool, over MCP (Streamable HTTP). tool.py runs this agent's own
+# MCP server on its own port (9102) inside this container; it serves only
+# forecast_consensus. Set FORECASTER_MCP_URL to use a tool server at another address instead.
+MCP_URL = os.environ.get("FORECASTER_MCP_URL") or tool_server.start_mcp_server()
+
 tools = MCPToolset(
-    connection_params=StdioConnectionParams(
-        server_params=StdioServerParameters(
-            command=sys.executable,
-            args=["-m", "agents.remote_a2a.forecaster.tool"],
-            env=dict(os.environ),
-        ),
-        timeout=120,
+    connection_params=StreamableHTTPConnectionParams(
+        url=MCP_URL,
+        timeout=30,              # seconds to connect / send
+        sse_read_timeout=300,    # seconds to wait for the tool's reply
     ),
     tool_filter=[TOOL],
 )

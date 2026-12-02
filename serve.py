@@ -7,7 +7,8 @@
   cost            remote A2A agent                            agents.remote_a2a.cost.main:app
   mcp             MCP tools server (Streamable HTTP, /mcp)    mcp_server.server:http_app
   (unset)         everything in one process (local / single container):
-                  the four A2A agents on localhost:8101-8104, MCP over stdio, UI on $PORT
+                  the four A2A agents on localhost:8101-8104, each agent's MCP tool
+                  server on localhost:9101-9104 (Streamable HTTP), UI on $PORT
 """
 from __future__ import annotations
 

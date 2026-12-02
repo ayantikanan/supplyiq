@@ -15,7 +15,7 @@ architecture:
     - agents/remote_a2a/forecaster         # consensus + FVA
     - agents/remote_a2a/stock_planner      # supply projection + risk
     - agents/remote_a2a/cost               # drug cost + freight -> landed cost, margin
-  mcp_tools: mcp_server/server.py          # each agent starts its own copy (stdio) serving only its tool; adk-mcp-tools is optional
+  mcp_tools: mcp_server/server.py          # each agent runs its own MCP server (Streamable HTTP, ports 9101-9104) serving only its tool; adk-mcp-tools is optional
   engine: engine/                          # deterministic maths (no LLM arithmetic)
   io: Excel in (regional sheets + optional product master) -> Excel out (one workbook)
 
@@ -104,7 +104,7 @@ local_run:
   requires: gcloud auth application-default login   # ADC for local Gemini calls
   run: |
     pip install -r requirements.txt
-    python serve.py      # agents on :8101-8104 (A2A), MCP over stdio, UI on :8080
+    python serve.py      # agents on :8101-8104 (A2A), MCP tool servers on :9101-9104 (HTTP), UI on :8080
 
 notes:
   - The numeric work (consolidation, forecast, supply, cost) is deterministic; Gemini

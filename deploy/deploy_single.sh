@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deploy everything as ONE Cloud Run service (agents talk A2A over localhost,
-# MCP over stdio). Handy for a quick standalone demo.   bash deploy/deploy_single.sh
+# MCP over HTTP on :9101-9104). Handy for a quick standalone demo.   bash deploy/deploy_single.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

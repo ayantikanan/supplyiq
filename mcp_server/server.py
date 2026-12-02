@@ -6,7 +6,7 @@ agent, or Claude). Deployed as the optional Cloud Run service adk-mcp-tools
 python -m mcp_server.server .
 
 The SupplyIQ agents do not use this server: each one runs its own tool server
-(python -m agents.remote_a2a.<agent>.tool) inside its own container.
+(Streamable HTTP on its own port, 9101-9104) inside its own container.
 
 The tools operate on the shared run-store keyed by run_id (GCS in the cloud).
 """

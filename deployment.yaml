@@ -51,10 +51,10 @@ architecture:
                    │  "Run selected"        orchestrator runs only the ticked agents
                    │  "Run" on one agent    UI calls that agent directly, no orchestrator
                    │
-                   ├─A2A─► adk-data-steward   [ Gemini agent ─MCP stdio─► its tool.py ]
-                   ├─A2A─► adk-forecaster     [ Gemini agent ─MCP stdio─► its tool.py ]
-                   ├─A2A─► adk-stock-planner  [ Gemini agent ─MCP stdio─► its tool.py ]
-                   └─A2A─► adk-cost           [ Gemini agent ─MCP stdio─► its tool.py ]
+                   ├─A2A─► adk-data-steward   [ Gemini agent ─MCP HTTP :9101─► its tool.py ]
+                   ├─A2A─► adk-forecaster     [ Gemini agent ─MCP HTTP :9102─► its tool.py ]
+                   ├─A2A─► adk-stock-planner  [ Gemini agent ─MCP HTTP :9103─► its tool.py ]
+                   └─A2A─► adk-cost           [ Gemini agent ─MCP HTTP :9104─► its tool.py ]
                                  every tool ─► engine/ (pandas maths) ─► shared GCS bucket
 
     Run order by dependency:  Data Steward ─► Forecaster ─► ┌ Stock Planner ┐ (parallel)
@@ -99,12 +99,16 @@ architecture:
     files:
       agent.py: >
         The agent, spelled out: Gemini model, its instructions (find run_id=<ID>, call
-        your tool once, reply with its summary), and its MCP tool connection, which
-        starts "python -m agents.remote_a2a.<agent>.tool" inside the same container.
+        your tool once, reply with its summary), and its MCP tool connection: it starts
+        the agent's own MCP server (tool.py) on its own port inside the same container
+        and connects to it over Streamable HTTP (http://127.0.0.1:<port>/mcp).
+        Ports: Data Steward 9101, Forecaster 9102, Stock Planner 9103, Cost 9104.
+        Set <AGENT>_MCP_URL (e.g. FORECASTER_MCP_URL) to use a tool server elsewhere.
       tool.py: >
         The actual work, no AI. Checks its inputs exist (otherwise replies "Cannot run
         yet, needs ..."), runs engine/, writes its result file to the run-store, returns
-        a one-line summary. Run as "python -m ...tool" it is the agent's own MCP server.
+        a one-line summary. It also holds the agent's own MCP server (Streamable HTTP,
+        /mcp on its port); "python -m agents.remote_a2a.<agent>.tool" runs only that.
       main.py: >
         The A2A server. Loads agent_card.json, fills in the live URL (PUBLIC_URL on
         Cloud Run), serves the card at /.well-known/agent-card.json and A2A requests.

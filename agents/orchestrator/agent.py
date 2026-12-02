@@ -7,8 +7,8 @@ within a stage run in parallel:
 
     Data Steward  ->  Forecaster  ->  [ Stock Planner || Cost ]
 
-It can also run any subset, e.g. one agent plus everything that depends on it
-(agents.common.downstream), reusing earlier results already in the run-store.
+It can also run any subset of agents (build_orchestrator(roles)), reusing
+earlier results already in the run-store for agents left out.
 It makes no LLM decisions itself, so a given request always runs the same plan.
 """
 from __future__ import annotations

@@ -13,10 +13,10 @@ Browser ──► UI service (ui/ + agents/orchestrator + agents/analyst)
               │                                   └ Cost          ┘
               │  "Run" on one agent: the UI calls just that agent, no orchestrator
               │
-              ├─A2A─► Data Steward   [ agent ─MCP (stdio)─► its own tool server ]
-              ├─A2A─► Forecaster     [ agent ─MCP (stdio)─► its own tool server ]
-              ├─A2A─► Stock Planner  [ agent ─MCP (stdio)─► its own tool server ]
-              └─A2A─► Cost           [ agent ─MCP (stdio)─► its own tool server ]
+              ├─A2A─► Data Steward   [ agent ─MCP (HTTP :9101)─► its own tool server ]
+              ├─A2A─► Forecaster     [ agent ─MCP (HTTP :9102)─► its own tool server ]
+              ├─A2A─► Stock Planner  [ agent ─MCP (HTTP :9103)─► its own tool server ]
+              └─A2A─► Cost           [ agent ─MCP (HTTP :9104)─► its own tool server ]
                           all tools ──► engine/ (deterministic maths) ──► shared GCS run-store
 ```
 
@@ -90,7 +90,7 @@ sop_forecast_adk/
 | Piece | What it is | Talks to |
 |---|---|---|
 | **Orchestrator** (`agents/orchestrator`) | Builds an ADK `SequentialAgent` of stages from the agents' dependencies; a stage with several agents is a `ParallelAgent` | the agents, over **A2A** |
-| **Remote A2A agents** (`agents/remote_a2a/*`) | Gemini `LlmAgent`s, each its own Cloud Run service with a public agent card; each folder is self-contained: `agent.py` (model, instructions, tool connection), `tool.py` (the work; also runs as the agent's own MCP server over stdio), `main.py` (A2A server), `agent_card.json` | their own tool, over **MCP** |
+| **Remote A2A agents** (`agents/remote_a2a/*`) | Gemini `LlmAgent`s, each its own Cloud Run service with a public agent card; each folder is self-contained: `agent.py` (model, instructions, tool connection), `tool.py` (the work, plus the agent's own MCP server over Streamable HTTP on its own port: 9101–9104), `main.py` (A2A server), `agent_card.json` | their own tool, over **MCP** |
 | **Analyst** (`agents/analyst`) | Gemini `LlmAgent` chatbot with 2 tools (plan data, demand vs supply) | `shared/reports` (in-process tools) |
 | **MCP tools server** (`mcp_server`) | FastMCP with all four tools, deployable as `adk-mcp-tools` (Streamable HTTP) for other MCP clients. The agents don't use it: each runs its own `tool.py` as its MCP server | `engine/` + GCS |
 | **engine/** | Deterministic maths: consolidation, forecast, supply, cost, workbook | — |
@@ -117,7 +117,7 @@ bash deploy/deploy_multi.sh
 
 # Local — everything in one process (needs: gcloud auth application-default login)
 pip install -r requirements.txt
-python serve.py          # agents on :8101-8104 (A2A), MCP over stdio, UI on :8080
+python serve.py          # agents on :8101-8104 (A2A), their MCP tool servers on :9101-9104 (HTTP), UI on :8080
 ```
 
 ## Configuration
